@@ -58,19 +58,27 @@ jobs:
         working-directory: apps/mobile-flutter
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
       - uses: subosito/flutter-action@v2
         with:
           flutter-version: "3.27.4"
           channel: stable
           cache: true
-      - name: Scaffold Android platform files, analyze, test & build release APK
+      - name: Scaffold Android platform files & pub get
         run: |
           if [ ! -d "android" ]; then
             flutter create --platforms=android --org com.tradefx.app --project-name tradefx_mobile .
           fi
           flutter pub get
-          flutter analyze --no-fatal-infos
-          flutter test
+      - name: Flutter Analyze
+        run: flutter analyze --no-fatal-infos
+      - name: Flutter Unit Tests
+        run: flutter test
+      - name: Build Android Release APK
+        run: |
           flutter build apk --release \
             --dart-define=SUPABASE_URL="${{ secrets.SUPABASE_URL }}" \
             --dart-define=SUPABASE_ANON_KEY="${{ secrets.SUPABASE_ANON_KEY }}"
