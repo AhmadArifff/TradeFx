@@ -1,0 +1,143 @@
+{
+  "$schema": "https://tradefx.local/schemas/design-dna-v1.json",
+  "version": "1.2.1",
+  "description": "Single Source of Truth 3-Theme Design DNA for TradeFX Web (Nuxt 3 CSS Variables) & Mobile (Flutter ThemeExtension)",
+  "accessibility": {
+    "minContrastNormalText": 4.5,
+    "minContrastLargeUI": 3.0,
+    "minTapTargetPx": 44,
+    "respectReducedMotion": true,
+    "tabularNumbersAlways": true
+  },
+  "themes": {
+    "pixel": {
+      "label": "Pixel 8-Bit",
+      "mood": "Retro RPG Status HUD (Functional Light Gamification)",
+      "colors": {
+        "bgCanvas": "#1A1C2C",
+        "bgSurface": "#262B44",
+        "bgElevated": "#333C57",
+        "border": "#566C86",
+        "borderStrong": "#94B0C2",
+        "textPrimary": "#F4F4F4",
+        "textSecondary": "#B8C7D9",
+        "textMuted": "#8B9BB4",
+        "profit": "#38B764",
+        "loss": "#E43B44",
+        "warning": "#FEAE34",
+        "accent": "#FEAE34",
+        "accentForeground": "#1A1C2C",
+        "info": "#41A6F6",
+        "barakah": "#73EFF7"
+      },
+      "typography": {
+        "displayFont": "'Press Start 2P', monospace",
+        "bodyFont": "'JetBrains Mono', monospace",
+        "monoFont": "'JetBrains Mono', monospace",
+        "displayUseRule": "Strictly short headings, badges, and HP labels only"
+      },
+      "shape": {
+        "radiusCard": "0px",
+        "radiusButton": "0px",
+        "radiusBadge": "0px",
+        "borderWidth": "2px",
+        "shadowCard": "4px 4px 0px #0D0E15"
+      },
+      "statusCopy": {
+        "RUNNING": "HUNTING",
+        "PAUSED": "RESTING",
+        "CIRCUIT_BREAKER_TRIPPED": "SHIELDED",
+        "OFFLINE": "KO",
+        "DEGRADED": "LAG",
+        "NEVER_CONNECTED": "IDLE"
+      },
+      "ddMeterStyle": "segmented_rpg_hp_bar"
+    },
+    "dark": {
+      "label": "Pro Dark Terminal",
+      "mood": "TradingView / Binance Institutional Dark",
+      "colors": {
+        "bgCanvas": "#0B0E11",
+        "bgSurface": "#131722",
+        "bgElevated": "#1E222D",
+        "border": "#2A2E39",
+        "borderStrong": "#3A4050",
+        "textPrimary": "#EAECEF",
+        "textSecondary": "#B7BDC6",
+        "textMuted": "#848E9C",
+        "profit": "#00C087",
+        "loss": "#F6465D",
+        "warning": "#F0B90B",
+        "accent": "#F0B90B",
+        "accentForeground": "#0B0E11",
+        "info": "#3B82F6",
+        "barakah": "#10B981"
+      },
+      "typography": {
+        "displayFont": "'Inter', system-ui, sans-serif",
+        "bodyFont": "'Inter', system-ui, sans-serif",
+        "monoFont": "'JetBrains Mono', monospace",
+        "displayUseRule": "High-density terminal labels with tabular monospace numbers"
+      },
+      "shape": {
+        "radiusCard": "6px",
+        "radiusButton": "4px",
+        "radiusBadge": "4px",
+        "borderWidth": "1px",
+        "shadowCard": "none"
+      },
+      "statusCopy": {
+        "RUNNING": "ACTIVE",
+        "PAUSED": "PAUSED",
+        "CIRCUIT_BREAKER_TRIPPED": "CB_TRIP",
+        "OFFLINE": "OFFLINE",
+        "DEGRADED": "DEGRADED",
+        "NEVER_CONNECTED": "STANDBY"
+      },
+      "ddMeterStyle": "linear_precision_bar"
+    },
+    "fintech": {
+      "label": "Clean Fintech",
+      "mood": "Robinhood / Apple Stocks Minimalist Light",
+      "colors": {
+        "bgCanvas": "#F8FAFC",
+        "bgSurface": "#FFFFFF",
+        "bgElevated": "#F1F5F9",
+        "border": "#E2E8F0",
+        "borderStrong": "#CBD5E1",
+        "textPrimary": "#0F172A",
+        "textSecondary": "#334155",
+        "textMuted": "#64748B",
+        "profit": "#15803D",
+        "loss": "#DC2626",
+        "warning": "#D97706",
+        "accent": "#2563EB",
+        "accentForeground": "#FFFFFF",
+        "info": "#0284C7",
+        "barakah": "#059669"
+      },
+      "typography": {
+        "displayFont": "'Plus Jakarta Sans', system-ui, sans-serif",
+        "bodyFont": "'Plus Jakarta Sans', system-ui, sans-serif",
+        "monoFont": "'JetBrains Mono', monospace",
+        "displayUseRule": "Airy editorial hierarchy with crisp tabular numbers"
+      },
+      "shape": {
+        "radiusCard": "14px",
+        "radiusButton": "10px",
+        "radiusBadge": "9999px",
+        "borderWidth": "1px",
+        "shadowCard": "0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04)"
+      },
+      "statusCopy": {
+        "RUNNING": "Running",
+        "PAUSED": "Paused",
+        "CIRCUIT_BREAKER_TRIPPED": "Protected",
+        "OFFLINE": "Offline",
+        "DEGRADED": "Slow",
+        "NEVER_CONNECTED": "Not Linked"
+      },
+      "ddMeterStyle": "soft_pill_progress"
+    }
+  }
+}

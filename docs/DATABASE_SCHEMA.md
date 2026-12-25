@@ -1,7 +1,7 @@
 # Database Schema & Security Specification: TradeFX
 
-- **Versi:** 1.1.0 (Production-Hardened Spec)
-- **Tanggal:** 2026-12-24
+- **Versi:** 1.2.0 (Production-Hardened + Barakah 50/50 Journal)
+- **Tanggal:** 2026-12-26
 - **Database Engine:** PostgreSQL 15+ (Supabase Free Tier: 500 MB Storage, 2M Realtime Msg/bln, 5 GB Egress/bln)
 - **Prinsip Utama:**
   1. **Zero Hardcoded Master Data:** Strategi, simbol, sesi, *deviation*, spread, dan aturan risiko dinamis di DB.
@@ -239,6 +239,8 @@ Aturan per simbol (**XAUUSD** vs **BTCUSD**) tanpa hardcode.
 - `session_london` (`boolean NOT NULL DEFAULT true`)
 - `session_new_york` (`boolean NOT NULL DEFAULT true`)
 - `blackout_windows` (`jsonb NOT NULL DEFAULT '[]'::jsonb`, contoh: `[{"tz": "UTC", "start": "21:00", "end": "22:15", "reason": "Daily Rollover"}]`)
+- `auto_close_before_swap` (`boolean NOT NULL DEFAULT false`, opsi tutup posisi otomatis sebelum jam swap broker untuk aset berswap seperti BTCUSD)
+- `swap_close_utc_hhmm` (`text NOT NULL DEFAULT '23:45'`, jam UTC batas tutup sebelum rollover swap)
 - `updated_at` (`timestamptz NOT NULL DEFAULT now()`)
 - **Unique Constraint:** `UNIQUE (account_id, canonical_symbol)`
 
@@ -261,6 +263,7 @@ Aturan per simbol (**XAUUSD** vs **BTCUSD**) tanpa hardcode.
 - `overall_dd_used_pct` (`numeric(6,2) NOT NULL DEFAULT 0`)
 - `open_positions_count` (`integer NOT NULL DEFAULT 0`)
 - `live_spreads` (`jsonb NOT NULL DEFAULT '{}'::jsonb`)
+- `last_eval_summary` (`jsonb NOT NULL DEFAULT '[]'::jsonb`, **Decision Radar**: ringkasan 5-10 evaluasi sinyal terakhir, misal alasan `SKIP` / `HOLD` / `APPROVED`)
 - `cpu_mem_mb` (`numeric(8,2) NULL`)
 - `engine_version` (`text NULL`)
 - `last_seen_at` (`timestamptz NOT NULL DEFAULT now()`)
@@ -334,6 +337,60 @@ Menggunakan `mt5_position_id` (bukan `mt5_ticket` yang ambigu) dan menyimpan agr
   - `telegram_error` (`text NULL`)
   - `created_at` (`timestamptz NOT NULL DEFAULT now()`)
 
+### 2.11 Modul Barakah Profit-Sharing Journal (50% Owner : 50% Dana Infaq)
+Semua persentase dan pos penyaluran bersifat dinamis (*zero hardcoded master data*), dipisahkan otomatis per `account_id` (simulasi untuk `DEMO`, riil untuk `LIVE`/`PROP_FIRM`):
+
+- **`profit_sharing_configs`** (1-to-1 per `trading_account`):
+  - `account_id` (`uuid PK`, FK `trading_accounts(id) ON DELETE CASCADE`)
+  - `owner_id` (`uuid NOT NULL`, FK `auth.users(id)`)
+  - `is_enabled` (`boolean NOT NULL DEFAULT true`)
+  - `owner_share_pct` (`numeric(5,2) NOT NULL DEFAULT 50.00 CHECK (owner_share_pct >= 0 AND owner_share_pct <= 100)`)
+  - `charity_share_pct` (`numeric(5,2) NOT NULL DEFAULT 50.00 CHECK (charity_share_pct >= 0 AND charity_share_pct <= 100 AND owner_share_pct + charity_share_pct = 100)`)
+  - `settlement_cadence` (`text NOT NULL DEFAULT 'WEEKLY' CHECK (settlement_cadence IN ('WEEKLY', 'MONTHLY', 'ON_WITHDRAWAL'))`)
+  - `profit_sharing_hwm` (`numeric(14,2) NOT NULL DEFAULT 0`, kumulatif net realized profit tertinggi yang sudah dibagi hasil)
+  - `swap_free_warning_enabled` (`boolean NOT NULL DEFAULT true`, memicu warning jika ada trade dengan `swap != 0`)
+  - `updated_at` (`timestamptz NOT NULL DEFAULT now()`)
+- **`charity_buckets`** (Pos penyaluran dinamis per owner/akun, total `allocation_pct = 100` dari porsi 50% Infaq):
+  - `id` (`uuid PK DEFAULT gen_random_uuid()`)
+  - `owner_id` (`uuid NOT NULL`, FK `auth.users(id)`)
+  - `code` (`text NOT NULL`, contoh: `'PARENTS_KIN'`, `'POOR_WIDOWS'`, `'ORPHANS_EDU'`, `'JARIYAH_WAQF'`, `'EMERGENCY_TRAVELER'`)
+  - `name` (`text NOT NULL`)
+  - `allocation_pct` (`numeric(5,2) NOT NULL CHECK (allocation_pct > 0 AND allocation_pct <= 100)`)
+  - `priority_order` (`smallint NOT NULL`)
+  - `dalil_reference` (`text NOT NULL`, contoh: `'QS. Al-Baqarah: 215; HR. Bukhari 1427 & 1461'`)
+  - `description` (`text NOT NULL`)
+  - `is_active` (`boolean NOT NULL DEFAULT true`)
+  - **Unique Constraint:** `UNIQUE (owner_id, code)`
+- **`profit_sharing_ledgers`** (Rekap periode bagi hasil berbasis HWM Net Realized Profit):
+  - `id` (`uuid PK DEFAULT gen_random_uuid()`)
+  - `account_id` (`uuid NOT NULL`, FK `trading_accounts(id) ON DELETE CASCADE`)
+  - `owner_id` (`uuid NOT NULL`, FK `auth.users(id)`)
+  - `period_start` (`date NOT NULL`)
+  - `period_end` (`date NOT NULL`)
+  - `period_net_profit` (`numeric(14,2) NOT NULL`, bisa negatif saat *drawdown*)
+  - `cumulative_net_profit` (`numeric(14,2) NOT NULL`)
+  - `hwm_before` (`numeric(14,2) NOT NULL`)
+  - `hwm_after` (`numeric(14,2) NOT NULL`)
+  - `allocatable_profit` (`numeric(14,2) NOT NULL CHECK (allocatable_profit >= 0)`)
+  - `owner_share_amount` (`numeric(14,2) NOT NULL CHECK (owner_share_amount >= 0)`)
+  - `charity_share_amount` (`numeric(14,2) NOT NULL CHECK (charity_share_amount >= 0)`)
+  - `bucket_breakdown_json` (`jsonb NOT NULL DEFAULT '[]'::jsonb`, snapshot pembagian ke 5 pos saat periode dikunci)
+  - `currency` (`text NOT NULL DEFAULT 'USD'`)
+  - `status` (`text NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'LOCKED', 'FULLY_DISBURSED'))`)
+  - `created_at` (`timestamptz NOT NULL DEFAULT now()`)
+- **`charity_disbursements`** (Catatan penyaluran aktual dari dana infaq ke penerima/lembaga):
+  - `id` (`uuid PK DEFAULT gen_random_uuid()`)
+  - `owner_id` (`uuid NOT NULL`, FK `auth.users(id)`)
+  - `account_id` (`uuid NOT NULL`, FK `trading_accounts(id) ON DELETE CASCADE`)
+  - `ledger_id` (`uuid NULL`, FK `profit_sharing_ledgers(id) ON DELETE SET NULL`)
+  - `bucket_id` (`uuid NOT NULL`, FK `charity_buckets(id)`)
+  - `amount` (`numeric(14,2) NOT NULL CHECK (amount > 0)`)
+  - `currency` (`text NOT NULL DEFAULT 'USD'`)
+  - `recipient_name` (`text NOT NULL`, boleh anonim/inisial demi adab menjaga kehormatan penerima)
+  - `channel` (`text NULL`, contoh: `'CASH'`, `'BANK_TRANSFER'`, `'LAZ_RESMI'`)
+  - `notes` (`text NULL`)
+  - `disbursed_at` (`timestamptz NOT NULL DEFAULT now()`)
+
 ---
 
 ## 3. PostgreSQL RPC & Strategi Index
@@ -369,7 +426,7 @@ Seluruh tabel wajib mengaktifkan `ENABLE ROW LEVEL SECURITY`. Semua policy tabel
 
 | Tabel | Akses Frontend (`authenticated` + JWT) | Akses Bot (`service_role`) |
 | :--- | :--- | :--- |
-| `user_preferences`, `trading_accounts`, `symbol_session_rules`, `backtest_runs` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` (milik `auth.uid()`) | Full |
+| `user_preferences`, `trading_accounts`, `symbol_session_rules`, `backtest_runs`, `profit_sharing_configs`, `charity_buckets`, `profit_sharing_ledgers`, `charity_disbursements` | `SELECT`, `INSERT`, `UPDATE`, `DELETE` (milik `auth.uid()`) | Full |
 | `bot_configs` | `SELECT`, `UPDATE` (milik `auth.uid()`; **trigger `BEFORE UPDATE` memblokir client mengubah `circuit_breaker_tripped` & `circuit_breaker_reason`**) | Full |
 | `bot_commands` | `SELECT` & `INSERT` saja (**`WITH CHECK (status = 'PENDING' AND expires_at <= now() + interval '5 minutes')`**); **NO `UPDATE`, NO `DELETE`** | Full (via atomic RPC) |
 | `trades`, `bot_heartbeats`, `account_runtime_state`, `equity_snapshots`, `alert_logs` | **`SELECT` only (Read-Only)** | Full |

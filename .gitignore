@@ -43,3 +43,4 @@ Thumbs.db
 .vscode/
 .idea/
 *.lock.pid
+.playwright-mcp/
