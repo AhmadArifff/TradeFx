@@ -1,0 +1,45 @@
+# ==============================================================================
+# TradeFX Monorepo .gitignore (Strict Zero-Credential-Leakage Policy)
+# ==============================================================================
+
+# Environment & Secrets (NEVER commit real .env files)
+.env
+.env.*
+!.env.example
+!**/.env.example
+*.pem
+*.key
+
+# Python (apps/bot-engine)
+apps/bot-engine/.venv/
+apps/bot-engine/venv/
+apps/bot-engine/data/
+apps/bot-engine/logs/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+**/.mypy_cache/
+**/.ruff_cache/
+
+# Node / Nuxt 3 (apps/web-nuxt)
+**/node_modules/
+apps/web-nuxt/.nuxt/
+apps/web-nuxt/.output/
+apps/web-nuxt/.nitro/
+apps/web-nuxt/.cache/
+apps/web-nuxt/dist/
+
+# Flutter (apps/mobile-flutter)
+apps/mobile-flutter/build/
+apps/mobile-flutter/.dart_tool/
+apps/mobile-flutter/.flutter-plugins
+apps/mobile-flutter/.flutter-plugins-dependencies
+**/*.apk
+**/*.aab
+
+# OS & Editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.lock.pid
