@@ -1,12 +1,13 @@
 # Product Requirements Document (PRD): TradeFX
 
-- **Versi:** 1.1.0 (Production-Hardened Spec)
-- **Tanggal:** 2026-12-24
-- **Status:** Approved & Hardened (Siap Eksekusi Fase 1)
+- **Versi:** 1.2.0 (Production-Hardened + Barakah 50/50 Journal)
+- **Tanggal:** 2026-12-26
+- **Status:** Approved & Hardened (Siap Eksekusi Fase 1 di branch `dev`)
 - **Tipe Produk:** Personal Automated Trading Ecosystem (Single-Owner, Multi-Account Ready, Hedging Mode)
 - **Dokumen Terkait:**
   - [ARCHITECTURE.md](./ARCHITECTURE.md) (Monorepo, 1-Process-Per-Terminal MT5, Command Bus, Risk Engine, Frontend & Mobile)
-  - [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) (ERD, Tabel Dinamis, `account_runtime_state`, Atomic RPC, RLS, Kuota Free Tier)
+  - [DATABASE_SCHEMA.md](./DATABASE_SCHEMA.md) (ERD, Tabel Dinamis, `account_runtime_state`, Barakah Journal Tables, Atomic RPC, RLS)
+  - [SHARIA_GUIDE.md](./SHARIA_GUIDE.md) (Dalil Al-Qur'an & Hadits Shahih Terverifikasi, 3 Rambu Fikih, & 5 Pos Penyaluran)
 
 ---
 
@@ -63,7 +64,7 @@ Trader ritel dan peserta *prop-firm challenge* yang mentransaksikan **XAUUSD (Go
    - Dashboard Monitoring Utama: Equity, Balance, Daily PnL (termasuk swap & komisi), **Daily Drawdown Budget Progress Bar + Countdown Reset Server vs WIB**, Overall DD, Active Positions (`mt5_position_id`), Win Rate, dan Grafik *Equity Curve* (`7D / 30D / ALL` via RPC downsampling).
    - Panel Kontrol Jarak Jauh: `START`, `PAUSE`, `SYNC NOW`, `RESET_CB` (konfirmasi eksplisit), `PANIC CLOSE BOT` (khusus `magic_number` bot), dan `PANIC CLOSE ALL` (konfirmasi 2 langkah, menampilkan hasil akurat termasuk `PARTIAL_FAILED`).
    - Halaman Konfigurasi Dinamis: Edit *Risk %*, *2-Tier Daily DD*, *Overall DD*, *Margin Guard*, *Max Spread*, *Max Deviation*, *Timeframe*, dan *Session Toggle* per simbol.
-   - Halaman Trade Journal (dengan `display_timezone` eksplisit WIB/UTC) & Backtest History.
+   - Halaman Trade Journal (dengan `display_timezone` eksplisit WIB/UTC), **Barakah Profit-Sharing Journal (50% Owner : 50% Infaq berbasis HWM Net Profit + 5 Pos Penyaluran + Kartu Dalil & Rambu Fikih)**, & Backtest History.
    - **3 Tema UI Penuh (Responsif >= 360px):** **Pixel / Retro 8-Bit (Fungsional Ringan)**, **Pro Dark Terminal**, dan **Clean Modern Fintech**.
 3. **Mobile App Android (`apps/mobile-flutter`) - Prioritas Frontend #2 (Setelah Web Nuxt Stabil)**:
    - Paritas fitur monitoring, kontrol bot, konfigurasi ringkas, *offline cache + auto-refresh saat resume*, pause Realtime saat app di-background, dan implementasi 3 Tema UI yang identik melalui `ThemeExtension`.
@@ -119,6 +120,22 @@ Setiap sinyal `BUY`/`SELL` wajib lulus seluruh 8 gerbang di `RiskManager` sebelu
 - **Aturan `PARTIAL_FAILED`:** Jika `PANIC_CLOSE_*` menutup sebagian posisi namun gagal pada posisi lain (misal XAUUSD `10018 MARKET_CLOSED` atau `10029 FROZEN` setelah 3x retry), bot tetap **memaksa `is_running = false`**, mencatat detail tiket berhasil & gagal di `result_payload`, menandai status `PARTIAL_FAILED`, dan mengirim alert Telegram `CRITICAL`.
 - **Aturan Anti-Stale:** Jika bot menyala kembali setelah `expires_at` lewat, perintah lama **wajib ditandai `EXPIRED`** dan tidak pernah dieksekusi telat.
 
+### 4.4 Modul Barakah Profit-Sharing Journal (50% Owner : 50% Dana Infaq)
+Terinspirasi oleh semangat amanah sosial Ir. Sholah Athiyah (Mesir) dan disusun dengan landasan dalil shahih serta rambu fikih pada [SHARIA_GUIDE.md](./SHARIA_GUIDE.md):
+1. **Prinsip Komitmen (`'Azam` bukan Nazar):** Di UI dijelaskan secara eksplisit sebagai komitmen anggaran sedekah sukarela (`'azam`) agar sesuai adab fikih, sekaligus dilengkapi pengingat cek **Swap-Free** (`swap == 0` guard/warning jika terdeteksi biaya swap pada trade).
+2. **Rumus Keadilan Bagi Hasil (High-Water Mark Net Realized Profit):**
+   - Dihitung pada akhir periode rekap (Mingguan / Bulanan / saat *Withdrawal*, dapat dikonfigurasi di DB).
+   - `allocatable_profit = max(0, cumulative_realized_net_pnl - profit_sharing_hwm)`.
+   - Jika `allocatable_profit > 0`: `owner_share = allocatable_profit * (owner_pct / 100)` (default `50%`), `charity_share = allocatable_profit * (charity_pct / 100)` (default `50%`), lalu `profit_sharing_hwm` naik ke `cumulative_realized_net_pnl` baru.
+   - Jika periode rugi (*drawdown*), alokasi = `0` dan kerugian harus tertutup terlebih dahulu pada periode berikutnya sebelum bagi hasil baru dihitung.
+3. **5 Pos Penyaluran Dinamis (100% dari Porsi 50% Infaq, Rujukan QS. Al-Baqarah: 215 & Hadits Shahih):**
+   - Pos 1: **Orang Tua & Kerabat Dekat** (`25%`) - QS. Al-Baqarah: 215, HR. Bukhari 1427 & 1461.
+   - Pos 2: **Fakir, Miskin & Janda Dhuafa** (`30%`) - QS. Al-Baqarah: 215, QS. At-Taubah: 60, HR. Bukhari 5353.
+   - Pos 3: **Anak Yatim & Pendidikan / Ilmu** (`25%`) - QS. Al-Baqarah: 215, HR. Bukhari 5304.
+   - Pos 4: **Sedekah Jariyah & Wakaf Produktif** (`15%`) - HR. Muslim 1631.
+   - Pos 5: **Darurat & Ibnu Sabil** (`5%`) - QS. Al-Baqarah: 215.
+4. **Pelacakan Penyaluran Nyata:** Mencatat saldo `READY_TO_DISBURSE` vs `DISBURSED` per pos, tanggal salur, penerima/lembaga, metode/catatan, serta rekap kumulatif (terpisah antara akun `DEMO` untuk simulasi vs `LIVE`/`PROP_FIRM` untuk pencatatan riil).
+
 ---
 
 ## 5. User Stories & Acceptance Criteria
@@ -152,6 +169,11 @@ Setiap sinyal `BUY`/`SELL` wajib lulus seluruh 8 gerbang di `RiskManager` sebelu
   - **Given** saya membuka Dashboard di layar lebar `360px` dengan tema `Pixel 8-Bit`,
   - **When** halaman di-render,
   - **Then** tidak ada *horizontal overflow*, daftar posisi tampil sebagai *stacked cards*, *Daily DD Budget* tampil sebagai **HP Bar RPG** lengkap dengan countdown reset server vs WIB, dan pilihan tema tersimpan di `user_preferences`.
+
+- **US-3.2 (Barakah 50/50 Profit-Sharing Journal & Penyaluran):** Sebagai trader, saya ingin sistem menghitung otomatis pembagian 50% porsi pribadi dan 50% dana infaq dari Net Realized Profit di atas High-Water Mark serta membagi otomatis ke 5 pos penyaluran agar transparan, adil, dan mudah dicatat saat disalurkan.
+  - **Given** akun memiliki HWM sebelumnya `$0`, minggu 1 rugi `-$100`, dan minggu 2 untung `+$300` (kumulatif `+$200`),
+  - **When** rekap periode minggu 2 dijalankan,
+  - **Then** alokasi dihitung dari `+$200` (bukan `+$300`), menghasilkan `$100` Owner Share dan `$100` Dana Infaq yang terbagi otomatis ke 5 pos (`$25` Kerabat, `$30` Fakir/Miskin/Janda, `$25` Yatim/Pendidikan, `$15` Jariyah, `$5` Darurat/Ibnu Sabil), dan saya dapat menandai masing-masing pos sebagai `DISBURSED` beserta catatan penyalurannya.
 
 ---
 
