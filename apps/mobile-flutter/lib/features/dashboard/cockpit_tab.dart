@@ -89,10 +89,11 @@ class CockpitTab extends StatelessWidget {
     final connStatus = (hb?['connection_status'] ?? 'NEVER_CONNECTED').toString();
     final botState = (hb?['bot_state'] ?? connStatus).toString();
     final algoAllowed = hb == null ? true : (hb['algo_trading_allowed'] == true);
-    final equity = (hb?['equity'] ?? account['initial_balance'] ?? 0).toDouble();
-    final dailyPnl = (hb?['daily_pnl'] ?? 0).toDouble();
-    final ddUsed = (hb?['daily_dd_used_pct'] ?? 0).toDouble();
-    final ddLimit = (cfg?['max_daily_loss_pct'] ?? 3.0).toDouble();
+    final equity = ((hb?['equity'] ?? account['initial_balance'] ?? 0) as num).toDouble();
+    final dailyPnl = ((hb?['daily_pnl'] ?? 0) as num).toDouble();
+    final ddUsed = ((hb?['daily_dd_used_pct'] ?? 0) as num).toDouble();
+    final ddLimit = ((cfg?['max_daily_loss_pct'] ?? 3.0) as num).toDouble();
+    final softPauseLimit = ((cfg?['daily_dd_soft_pause_pct'] ?? 2.2) as num).toDouble();
     final remainingRatio = ddLimit > 0 ? ((ddLimit - ddUsed) / ddLimit).clamp(0.0, 1.0) : 0.0;
     final filledSegments = (remainingRatio * 10).round();
 
@@ -241,7 +242,7 @@ class CockpitTab extends StatelessWidget {
                       minHeight: 10,
                       value: remainingRatio,
                       backgroundColor: t.bgElevated,
-                      color: ddUsed >= (cfg?['daily_dd_soft_pause_pct'] ?? 2.2) ? t.warning : t.profit,
+                      color: ddUsed >= softPauseLimit ? t.warning : t.profit,
                     ),
                   ),
                 const SizedBox(height: 6),
@@ -340,7 +341,7 @@ class CockpitTab extends StatelessWidget {
                   Text('Tidak ada posisi terbuka.', style: TextStyle(fontSize: 12, color: t.textMuted))
                 else
                   ...openTrades.map((pos) {
-                    final pnl = (pos['net_profit'] ?? 0).toDouble();
+                    final pnl = ((pos['net_profit'] ?? 0) as num).toDouble();
                     return ListTile(
                       contentPadding: EdgeInsets.zero,
                       title: Text(

@@ -37,8 +37,8 @@ class TradesTab extends StatelessWidget {
             )
           else
             ...snapshot.trades.map((tr) {
-              final pnl = (tr['net_profit'] ?? 0).toDouble();
-              final swap = (tr['swap'] ?? 0).toDouble();
+              final pnl = ((tr['net_profit'] ?? 0) as num).toDouble();
+              final swap = ((tr['swap'] ?? 0) as num).toDouble();
               return Container(
                 margin: const EdgeInsets.only(bottom: 10),
                 decoration: tfxCardDecoration(t),

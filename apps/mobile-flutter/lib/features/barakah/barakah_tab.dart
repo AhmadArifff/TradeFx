@@ -48,7 +48,7 @@ class BarakahTab extends StatelessWidget {
                 ),
                 const SizedBox(height: 10),
                 DropdownButtonFormField<String>(
-                  initialValue: channel,
+                  value: channel,
                   decoration: const InputDecoration(labelText: 'Kanal', border: OutlineInputBorder()),
                   items: const [
                     DropdownMenuItem(value: 'CASH', child: Text('Tunai (Cash)')),
