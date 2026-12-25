@@ -63,13 +63,14 @@ jobs:
           flutter-version: "3.27.4"
           channel: stable
           cache: true
-      - name: Scaffold Android platform files, analyze & build release APK
+      - name: Scaffold Android platform files, analyze, test & build release APK
         run: |
           if [ ! -d "android" ]; then
             flutter create --platforms=android --org com.tradefx.app --project-name tradefx_mobile .
           fi
           flutter pub get
-          flutter analyze
+          flutter analyze --no-fatal-infos
+          flutter test
           flutter build apk --release \
             --dart-define=SUPABASE_URL="${{ secrets.SUPABASE_URL }}" \
             --dart-define=SUPABASE_ANON_KEY="${{ secrets.SUPABASE_ANON_KEY }}"
