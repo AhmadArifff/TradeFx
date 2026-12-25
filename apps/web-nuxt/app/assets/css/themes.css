@@ -1,0 +1,160 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ============================================================================
+   TradeFX 3-Theme Design DNA (Synced with packages/design-tokens/themes.json)
+   Themes: data-theme="pixel" | "dark" | "fintech"
+   ============================================================================ */
+
+:root,
+html[data-theme="pixel"] {
+  --bg-canvas: #1a1c2c;
+  --bg-surface: #262b44;
+  --bg-elevated: #333c57;
+  --border-subtle: #566c86;
+  --border-strong: #94b0c2;
+  --text-primary: #f4f4f4;
+  --text-secondary: #b8c7d9;
+  --text-muted: #8b9bb4;
+  --color-profit: #38b764;
+  --color-loss: #e43b44;
+  --color-warning: #feae34;
+  --color-accent: #feae34;
+  --color-accent-fg: #1a1c2c;
+  --color-info: #41a6f6;
+  --color-barakah: #73eff7;
+  --font-display: "Press Start 2P", monospace;
+  --font-body: "JetBrains Mono", monospace;
+  --font-mono: "JetBrains Mono", monospace;
+  --radius-card: 0px;
+  --radius-btn: 0px;
+  --radius-badge: 0px;
+  --border-width: 2px;
+  --shadow-card: 4px 4px 0px #0d0e15;
+}
+
+html[data-theme="dark"] {
+  --bg-canvas: #0b0e11;
+  --bg-surface: #131722;
+  --bg-elevated: #1e222d;
+  --border-subtle: #2a2e39;
+  --border-strong: #3a4050;
+  --text-primary: #eaecef;
+  --text-secondary: #b7bdc6;
+  --text-muted: #848e9c;
+  --color-profit: #00c087;
+  --color-loss: #f6465d;
+  --color-warning: #f0b90b;
+  --color-accent: #f0b90b;
+  --color-accent-fg: #0b0e11;
+  --color-info: #3b82f6;
+  --color-barakah: #10b981;
+  --font-display: "Inter", system-ui, sans-serif;
+  --font-body: "Inter", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+  --radius-card: 6px;
+  --radius-btn: 4px;
+  --radius-badge: 4px;
+  --border-width: 1px;
+  --shadow-card: none;
+}
+
+html[data-theme="fintech"] {
+  --bg-canvas: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f1f5f9;
+  --border-subtle: #e2e8f0;
+  --border-strong: #cbd5e1;
+  --text-primary: #0f172a;
+  --text-secondary: #334155;
+  --text-muted: #64748b;
+  --color-profit: #15803d;
+  --color-loss: #dc2626;
+  --color-warning: #d97706;
+  --color-accent: #2563eb;
+  --color-accent-fg: #ffffff;
+  --color-info: #0284c7;
+  --color-barakah: #059669;
+  --font-display: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-body: "Plus Jakarta Sans", system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", monospace;
+  --radius-card: 14px;
+  --radius-btn: 10px;
+  --radius-badge: 9999px;
+  --border-width: 1px;
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06), 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: var(--font-body);
+    overflow-x: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  button,
+  a,
+  select {
+    cursor: pointer;
+  }
+}
+
+.tfx-card {
+  background-color: var(--bg-surface);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-card);
+  transition: border-color 180ms ease, background-color 180ms ease;
+}
+
+.tfx-btn {
+  border-radius: var(--radius-btn);
+  border: var(--border-width) solid var(--border-subtle);
+  min-height: 44px;
+  transition: transform 120ms ease, background-color 150ms ease, border-color 150ms ease;
+}
+
+html[data-theme="pixel"] .tfx-btn:active {
+  transform: translate(2px, 2px);
+}
+
+.tfx-heading {
+  font-family: var(--font-display);
+}
+
+html[data-theme="pixel"] .tfx-heading {
+  font-size: 0.78rem;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+}
+
+.tfx-num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tfx-input {
+  background-color: var(--bg-elevated);
+  border: var(--border-width) solid var(--border-subtle);
+  border-radius: var(--radius-btn);
+  color: var(--text-primary);
+  min-height: 44px;
+}
+
+.tfx-input:focus {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
