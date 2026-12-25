@@ -1,0 +1,81 @@
+name: TradeFX CI & Android APK Builder
+
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev, main]
+  workflow_dispatch:
+
+jobs:
+  bot-engine-tests:
+    name: Python Bot Engine (Ruff + Pytest)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/bot-engine
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+      - name: Install non-Windows test dependencies & run checks
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python pandas numpy pyarrow pydantic pydantic-settings python-dotenv tzdata httpx psycopg[binary] pytest ruff
+          .venv/bin/ruff check src tests
+          PYTHONPATH=src .venv/bin/pytest -v
+
+  web-nuxt-build:
+    name: Web Dashboard Nuxt 3 Static Build
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web-nuxt
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/web-nuxt/pnpm-lock.yaml
+      - name: Install & Generate Static SPA
+        env:
+          NUXT_PUBLIC_SUPABASE_URL: ${{ secrets.SUPABASE_URL || 'https://example.supabase.co' }}
+          NUXT_PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY || 'public-anon-placeholder' }}
+        run: |
+          pnpm install --no-frozen-lockfile
+          pnpm run generate
+
+  mobile-flutter-apk:
+    name: Mobile Flutter Analyze & Android APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile-flutter
+    steps:
+      - uses: actions/checkout@v4
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.27.4"
+          channel: stable
+          cache: true
+      - name: Scaffold Android platform files, analyze & build release APK
+        run: |
+          if [ ! -d "android" ]; then
+            flutter create --platforms=android --org com.tradefx.app --project-name tradefx_mobile .
+          fi
+          flutter pub get
+          flutter analyze
+          flutter build apk --release \
+            --dart-define=SUPABASE_URL="${{ secrets.SUPABASE_URL }}" \
+            --dart-define=SUPABASE_ANON_KEY="${{ secrets.SUPABASE_ANON_KEY }}"
+      - name: Upload Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tradefx-android-apk
+          path: apps/mobile-flutter/build/app/outputs/flutter-apk/app-release.apk
+          retention-days: 14
