@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import time
+from pathlib import Path
 
 import pandas as pd
+from dotenv import load_dotenv
 
 from tradefx_bot.backtest.event_backtester import EventBacktester
 from tradefx_bot.core.config import BotSettings, RiskConfig, SnRStrategyParams
 from tradefx_bot.core.lock import AccountProcessLock
 from tradefx_bot.mt5.connector import MT5Connector
+from tradefx_bot.mt5.order_executor import MT5OrderExecutor
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
+from tradefx_bot.sync.migrator import apply_supabase_migrations, verify_supabase_schema
 
 
 def cmd_preflight(settings: BotSettings) -> int:
@@ -132,11 +138,73 @@ def cmd_backtest(
     return 0
 
 
+def cmd_db_migrate() -> int:
+    repo_root = Path(__file__).resolve().parents[4]
+    load_dotenv(repo_root / ".env")
+    db_url = os.getenv("DATABASE_URL", "")
+    if not db_url:
+        print("ERROR: DATABASE_URL not found in root .env")
+        return 1
+    applied = apply_supabase_migrations(db_url, repo_root / "supabase")
+    print(f"Applied SQL files: {', '.join(applied)}")
+    summary = verify_supabase_schema(db_url)
+    tables = summary["tables"]
+    rls_ok = all(rls for _, rls in tables)
+    print(f"Verified {len(tables)} public tables (All RLS enabled={rls_ok}):")
+    for tbl, rls in tables:
+        print(f"  - {tbl:<26} RLS={rls}")
+    print(f"Seeded strategies: {summary['strategies']}")
+    return 0 if rls_ok else 1
+
+
+def cmd_demo_smoke_order(settings: BotSettings, symbol: str) -> int:
+    if settings.mt5_account_type != "DEMO":
+        print("BLOCKED: demo-smoke-order is strictly restricted to MT5_ACCOUNT_TYPE=DEMO")
+        return 1
+    rules = settings.default_symbol_rules()
+    canonical = symbol.upper()
+    if canonical not in rules:
+        print(f"Unknown symbol: {canonical}")
+        return 1
+
+    conn = MT5Connector(settings)
+    conn.connect()
+    try:
+        report = conn.run_preflight()
+        if not report.ok or canonical not in report.symbols:
+            print(f"Preflight failed: {report.errors}")
+            return 1
+        spec = report.symbols[canonical]
+        executor = MT5OrderExecutor(conn, magic_number=settings.mt5_magic_number)
+        sl = round(spec.ask - 500 * spec.point, spec.digits)
+        tp = round(spec.ask + 1000 * spec.point, spec.digits)
+        open_res = executor.open_market_order(
+            broker_symbol=spec.broker_symbol,
+            side="BUY",
+            volume=spec.volume_min,
+            stop_loss=sl,
+            take_profit=tp,
+            deviation_points=rules[canonical].max_deviation_points,
+            comment="TradeFX_SMOKE",
+        )
+        print(f"OPEN  : {open_res}")
+        if not open_res.ok:
+            return 1
+        time.sleep(1.0)
+        close_res = executor.close_positions_batch(only_bot_magic=True)
+        print(f"CLOSE : {close_res}")
+        return 0 if close_res.status == "EXECUTED" else 1
+    finally:
+        conn.shutdown()
+
+
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="tradefx", description="TradeFX Phase 1 Bot Engine CLI")
+    parser = argparse.ArgumentParser(prog="tradefx", description="TradeFX Bot Engine CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("preflight", help="Run MT5 Preflight checks (Hedging, Algo, Filling, Symbols)")
+    sub.add_parser("db-migrate", help="Apply Supabase SQL migrations & seed, then verify RLS")
+
     p_fetch = sub.add_parser("fetch-data", help="Download True-UTC OHLCV to local .parquet files")
     p_fetch.add_argument("--bars", type=int, default=2000)
 
@@ -145,17 +213,24 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--balance", type=float, default=10_000.0)
     p_bt.add_argument("--currency", default="USD", help="Backtest simulation currency (default USD)")
 
+    p_smoke = sub.add_parser("demo-smoke-order", help="Open & immediately close 0.01 lot DEMO test")
+    p_smoke.add_argument("--symbol", default="BTCUSD", help="Symbol to smoke-test (default BTCUSD)")
+
     args = parser.parse_args(argv)
     settings = BotSettings()
 
     if args.command == "preflight":
         return cmd_preflight(settings)
+    if args.command == "db-migrate":
+        return cmd_db_migrate()
     if args.command == "fetch-data":
         return cmd_fetch_data(settings, bars=args.bars)
     if args.command == "backtest":
         return cmd_backtest(
             settings, symbol=args.symbol, initial_balance=args.balance, currency=args.currency
         )
+    if args.command == "demo-smoke-order":
+        return cmd_demo_smoke_order(settings, symbol=args.symbol)
     return 1
 
 

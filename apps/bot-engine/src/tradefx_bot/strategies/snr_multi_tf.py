@@ -52,6 +52,9 @@ class SnRMultiTFStrategy(BaseStrategy):
 
     def __init__(self, params: SnRStrategyParams | None = None) -> None:
         self.params = params or SnRStrategyParams()
+        self._htf_cache_key: tuple | None = None
+        self._htf_cache_bias: Literal["BULL", "BEAR", "NEUTRAL"] = "NEUTRAL"
+        self._htf_cache_zones: list[SnRZone] = []
 
     def build_confirmed_zones(
         self, htf_df: pd.DataFrame, as_of_utc: pd.Timestamp
@@ -202,23 +205,36 @@ class SnRMultiTFStrategy(BaseStrategy):
         if ltf_atr <= 0 or cur_range <= 0 or cur_range < ltf_atr * self.params.min_candle_atr_mult:
             return TradeSignal(SignalAction.HOLD, canonical_symbol, reason="WEAK_OR_ZERO_CANDLE")
 
-        # Filter HTF bars strictly closed on or before as_of_close_utc
-        htf = htf_df.copy()
-        htf["time"] = pd.to_datetime(htf["time"], utc=True)
-        htf_bar_dur = _infer_bar_duration(htf)
-        htf_closed = htf[(htf["time"] + htf_bar_dur) <= as_of_close_utc].reset_index(drop=True)
-        if len(htf_closed) < 20:
+        # Filter HTF bars strictly closed on or before as_of_close_utc (memoized per closed HTF bar)
+        htf_times = pd.to_datetime(htf_df["time"], utc=True)
+        htf_bar_dur = _infer_bar_duration(htf_df)
+        closed_mask = (htf_times + htf_bar_dur) <= as_of_close_utc
+        closed_count = int(closed_mask.sum())
+        if closed_count < 20:
             return TradeSignal(SignalAction.HOLD, canonical_symbol, reason="INSUFFICIENT_HTF_CLOSED")
 
-        htf_bias: Literal["BULL", "BEAR", "NEUTRAL"] = "NEUTRAL"
-        if self.params.use_htf_ema_filter and len(htf_closed) >= self.params.htf_ema_period:
-            ema_val = float(
-                htf_closed["close"].ewm(span=self.params.htf_ema_period, adjust=False).mean().iloc[-1]
-            )
-            last_htf_close = float(htf_closed["close"].iloc[-1])
-            htf_bias = "BULL" if last_htf_close >= ema_val else "BEAR"
+        last_htf_ts = htf_times[closed_mask].iloc[-1]
+        cache_key = (canonical_symbol, closed_count, last_htf_ts)
+        if self._htf_cache_key == cache_key:
+            htf_bias = self._htf_cache_bias
+            zones = self._htf_cache_zones
+        else:
+            htf_closed = htf_df.loc[closed_mask].reset_index(drop=True)
+            htf_closed["time"] = pd.to_datetime(htf_closed["time"], utc=True)
 
-        zones = self.build_confirmed_zones(htf_closed, as_of_close_utc)
+            htf_bias = "NEUTRAL"
+            if self.params.use_htf_ema_filter and len(htf_closed) >= self.params.htf_ema_period:
+                ema_val = float(
+                    htf_closed["close"].ewm(span=self.params.htf_ema_period, adjust=False).mean().iloc[-1]
+                )
+                last_htf_close = float(htf_closed["close"].iloc[-1])
+                htf_bias = "BULL" if last_htf_close >= ema_val else "BEAR"
+
+            zones = self.build_confirmed_zones(htf_closed, as_of_close_utc)
+            self._htf_cache_key = cache_key
+            self._htf_cache_bias = htf_bias
+            self._htf_cache_zones = zones
+
         if not zones:
             return TradeSignal(SignalAction.HOLD, canonical_symbol, reason="NO_VALID_ZONES")
 

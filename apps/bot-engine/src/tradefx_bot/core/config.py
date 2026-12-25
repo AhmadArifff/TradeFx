@@ -45,6 +45,8 @@ class SymbolSessionRule(BaseModel):
     session_london: bool = True
     session_new_york: bool = True
     blackout_windows: list[BlackoutWindow] = Field(default_factory=list)
+    auto_close_before_swap: bool = False
+    swap_close_utc_hhmm: str = Field(default="23:45", pattern=r"^\d{2}:\d{2}$")
 
 
 class RiskConfig(BaseModel):
@@ -227,5 +229,7 @@ class BotSettings(BaseSettings):
                 session_london=True,
                 session_new_york=True,
                 blackout_windows=[],
+                auto_close_before_swap=True,  # Protects against non-zero BTC swap_long rollover
+                swap_close_utc_hhmm="23:45",
             ),
         }

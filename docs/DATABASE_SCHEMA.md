@@ -239,6 +239,8 @@ Aturan per simbol (**XAUUSD** vs **BTCUSD**) tanpa hardcode.
 - `session_london` (`boolean NOT NULL DEFAULT true`)
 - `session_new_york` (`boolean NOT NULL DEFAULT true`)
 - `blackout_windows` (`jsonb NOT NULL DEFAULT '[]'::jsonb`, contoh: `[{"tz": "UTC", "start": "21:00", "end": "22:15", "reason": "Daily Rollover"}]`)
+- `auto_close_before_swap` (`boolean NOT NULL DEFAULT false`, opsi tutup posisi otomatis sebelum jam swap broker untuk aset berswap seperti BTCUSD)
+- `swap_close_utc_hhmm` (`text NOT NULL DEFAULT '23:45'`, jam UTC batas tutup sebelum rollover swap)
 - `updated_at` (`timestamptz NOT NULL DEFAULT now()`)
 - **Unique Constraint:** `UNIQUE (account_id, canonical_symbol)`
 
@@ -261,6 +263,7 @@ Aturan per simbol (**XAUUSD** vs **BTCUSD**) tanpa hardcode.
 - `overall_dd_used_pct` (`numeric(6,2) NOT NULL DEFAULT 0`)
 - `open_positions_count` (`integer NOT NULL DEFAULT 0`)
 - `live_spreads` (`jsonb NOT NULL DEFAULT '{}'::jsonb`)
+- `last_eval_summary` (`jsonb NOT NULL DEFAULT '[]'::jsonb`, **Decision Radar**: ringkasan 5-10 evaluasi sinyal terakhir, misal alasan `SKIP` / `HOLD` / `APPROVED`)
 - `cpu_mem_mb` (`numeric(8,2) NULL`)
 - `engine_version` (`text NULL`)
 - `last_seen_at` (`timestamptz NOT NULL DEFAULT now()`)
