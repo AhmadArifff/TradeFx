@@ -2,7 +2,7 @@
 
 - **Versi:** 1.2.0
 - **Tanggal:** 2026-12-26
-- **Tujuan Dokumen:** Menjadi referensi resmi bagi *Kartu Panduan Niat & Dalil* pada fitur **Barakah Profit-Sharing Journal (50% Owner : 50% Infaq)** di Web Dashboard Nuxt 3 dan Mobile Flutter, sekaligus rambu kehati-hatian fikih agar pengguna tidak salah melangkah.
+- **Tujuan Dokumen:** Menjadi referensi resmi bagi teks *Kartu Panduan Niat & Dalil* pada fitur **Barakah Profit-Sharing Journal (50% Owner : 50% Infaq)** di Web Dashboard Nuxt 3 dan Mobile Flutter, sekaligus rambu kehati-hatian fikih agar pengguna tidak salah melangkah.
 
 ---
 
@@ -48,9 +48,9 @@
 ### Rambu 2: Kehati-hatian Hukum Sumber Dana Trading (Fatwa DSN-MUI No. 28/2002 & Swap-Free)
 - Merujuk **HR. Muslim No. 1015**, kualitas sedekah sangat bergantung pada kehalalan sumber hartanya.
 - Berdasarkan **Fatwa DSN-MUI No. 28/DSN-MUI/III/2002** (*Al-Sharf*) dan kajian mayoritas ulama kontemporer:
-  1. **Biaya Swap (bunga inap)** termasuk **riba (haram)**. Akun trading **wajib mengaktifkan status Swap-Free** (pada uji Preflight Exness Demo `416738842`, `XAUUSDm` sudah `0.0/0.0`, sedangkan `BTCUSDm` terdeteksi `swap_long = -1138.7` sehingga wajib dicek status *Extended Swap-Free* atau tidak menginapkan posisi).
+  1. **Biaya Swap (bunga inap)** termasuk **riba (haram)**. Oleh karena itu, akun trading **wajib mengaktifkan status Swap-Free** (di Exness Indonesia tersedia *Extended Swap-Free*; pastikan `swap == 0` pada `XAUUSDm` & `BTCUSDm`).
   2. Mayoritas ulama dan DSN-MUI juga memberikan catatan kritis terhadap **trading forex/CFD ritel berbasis margin/leverage** terkait syarat *taqabudh* (serah terima tunai), *gharar*, dan fasilitas pinjaman *leverage* (*qardh*).
-- **Rekomendasi Amanah:** Sebelum menggunakan dana nyata, sangat disarankan **berkonsultasi langsung dengan ustadz atau ahli fikih muamalah terpercaya** agar langkah usaha benar-benar menenangkan hati.
+- **Rekomendasi Amanah:** TradeFX menyediakan pencatatan jujur termasuk pemantauan `swap` di setiap trade. Sebelum menggunakan dana nyata, sangat disarankan **berkonsultasi langsung dengan ustadz atau ahli fikih muamalah terpercaya** agar langkah usaha benar-benar menenangkan hati.
 
 ### Rambu 3: Keadilan Perhitungan Bagi Hasil 50/50 (Net Realized Profit di Atas High-Water Mark)
 - Dalam trading, kerugian (*loss*) dan keuntungan (*profit*) terjadi silih berganti. Menghitung 50% dari setiap trade yang menang saja (*gross profit*) tanpa menutup kerugian sebelumnya dapat menggerus modal pokok.
@@ -69,3 +69,4 @@ Persentase berikut adalah total `100%` dari porsi 50% Dana Infaq dan disimpan se
 | 3 | **Anak Yatim & Pendidikan / Ilmu** | `25%` | QS. Al-Baqarah: 215; HR. Bukhari 5304; HR. Muslim 1631 | Santunan anak yatim, SPP/beasiswa pelajar atau santri kurang mampu |
 | 4 | **Sedekah Jariyah & Wakaf Produktif** | `15%` | HR. Muslim 1631 | Pembangunan/perawatan masjid, sumur air bersih, mushaf, sarana belajar |
 | 5 | **Darurat & Ibnu Sabil** | `5%` | QS. Al-Baqarah: 215 | Musafir kehabisan bekal, bantuan darurat musibah/kesehatan mendadak |
+
