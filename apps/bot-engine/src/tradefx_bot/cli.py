@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import sys
 import time
@@ -18,6 +19,8 @@ from tradefx_bot.mt5.connector import MT5Connector
 from tradefx_bot.mt5.order_executor import MT5OrderExecutor
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
 from tradefx_bot.sync.migrator import apply_supabase_migrations, verify_supabase_schema
+from tradefx_bot.sync.supabase_bridge import SupabaseBridge
+from tradefx_bot.sync.worker import LiveBotWorker
 
 
 def cmd_preflight(settings: BotSettings) -> int:
@@ -198,12 +201,47 @@ def cmd_demo_smoke_order(settings: BotSettings, symbol: str) -> int:
         conn.shutdown()
 
 
+def cmd_run_worker(settings: BotSettings, *, once: bool) -> int:
+    logging.basicConfig(
+        level=getattr(logging, settings.log_level.upper(), logging.INFO),
+        format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+    )
+    if (
+        not settings.supabase_url
+        or not settings.supabase_service_role_key
+        or settings.supabase_service_role_key.startswith("CHANGE_ME")
+    ):
+        print(
+            "ERROR: Fill SUPABASE_SERVICE_ROLE_KEY in apps/bot-engine/.env "
+            "(Supabase Dashboard -> Project Settings -> API -> service_role Reveal) before running `tradefx run`."
+        )
+        return 1
+
+    with AccountProcessLock(settings.data_dir, f"worker_{settings.mt5_login}"):
+        conn = MT5Connector(settings)
+        conn.connect()
+        bridge = SupabaseBridge(settings.supabase_url, settings.supabase_service_role_key)
+        try:
+            worker = LiveBotWorker(settings=settings, connector=conn, bridge=bridge)
+            worker.run_forever(once=once)
+            return 0
+        except KeyboardInterrupt:
+            print("Shutting down TradeFX worker gracefully...")
+            return 0
+        finally:
+            bridge.close()
+            conn.shutdown()
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="tradefx", description="TradeFX Bot Engine CLI")
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("preflight", help="Run MT5 Preflight checks (Hedging, Algo, Filling, Symbols)")
     sub.add_parser("db-migrate", help="Apply Supabase SQL migrations & seed, then verify RLS")
+
+    p_run = sub.add_parser("run", help="Run Live Bot Daemon connected to MT5 & Supabase Command Bus")
+    p_run.add_argument("--once", action="store_true", help="Execute 1 full heartbeat/command cycle and exit")
 
     p_fetch = sub.add_parser("fetch-data", help="Download True-UTC OHLCV to local .parquet files")
     p_fetch.add_argument("--bars", type=int, default=2000)
@@ -223,6 +261,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_preflight(settings)
     if args.command == "db-migrate":
         return cmd_db_migrate()
+    if args.command == "run":
+        return cmd_run_worker(settings, once=args.once)
     if args.command == "fetch-data":
         return cmd_fetch_data(settings, bars=args.bars)
     if args.command == "backtest":

@@ -1,0 +1,575 @@
+"""Live Bot Daemon Worker: Preflight, Command Bus, Heartbeat, Decision Radar, Swap Guard & Execution."""
+
+from __future__ import annotations
+
+import logging
+import time
+import uuid
+from datetime import UTC, datetime
+from typing import Any
+
+from pydantic import ValidationError
+
+from tradefx_bot.core.config import (
+    BotSettings,
+    RiskConfig,
+    SnRStrategyParams,
+    SymbolSessionRule,
+)
+from tradefx_bot.mt5.connector import MT5Connector
+from tradefx_bot.mt5.order_executor import MT5OrderExecutor
+from tradefx_bot.risk.risk_manager import CircuitBreakerLevel, PortfolioState, RiskManager
+from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
+from tradefx_bot.strategies.base import SignalAction
+from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
+from tradefx_bot.sync.supabase_bridge import SupabaseBridge
+
+logger = logging.getLogger("tradefx.worker")
+
+
+def is_past_swap_cutoff(utc_now: datetime, hhmm: str) -> bool:
+    hh, mm = hhmm.split(":")
+    cutoff_minutes = int(hh) * 60 + int(mm)
+    now_minutes = utc_now.hour * 60 + utc_now.minute
+    return now_minutes >= cutoff_minutes
+
+
+class LiveBotWorker:
+    """Coordinates MT5Connector, 8-Gate RiskManager, SnRStrategy, and Supabase Command Bus."""
+
+    def __init__(
+        self,
+        *,
+        settings: BotSettings,
+        connector: MT5Connector,
+        bridge: SupabaseBridge,
+    ) -> None:
+        self.settings = settings
+        self.connector = connector
+        self.bridge = bridge
+        self.instance_id = str(uuid.uuid4())
+        self.bot_state = "BOOTING"
+
+        self.account_id = ""
+        self.owner_id = ""
+        self.magic_number = settings.mt5_magic_number
+        self.initial_balance = 0.0
+        self.safe_boot_paused = True
+
+        self.high_water_mark = 0.0
+        self.daily_start_balance = 0.0
+        self.daily_start_equity = 0.0
+        self.daily_reset_date = ""
+        self.last_processed_bars: dict[str, str] = {}
+        self.used_zone_counts: dict[str, int] = {}
+
+        self.risk_config = RiskConfig(est_commission_per_lot=settings.est_commission_per_lot)
+        self.risk_manager = RiskManager(self.risk_config, DSTSessionFilter())
+        self.strategy = SnRMultiTFStrategy(SnRStrategyParams())
+        self.symbol_rules: dict[str, SymbolSessionRule] = settings.default_symbol_rules()
+        self.circuit_breaker_tripped = False
+        self.server_offset_seconds = 0
+
+        self.eval_radar: list[dict[str, Any]] = []
+        self._last_heartbeat_ts = 0.0
+        self._last_snapshot_ts = 0.0
+        self.executor = MT5OrderExecutor(connector, magic_number=self.magic_number)
+
+    def _record_radar(self, symbol: str, decision: str, reason: str) -> None:
+        self.eval_radar.append(
+            {
+                "time_utc": datetime.now(UTC).strftime("%H:%M:%S"),
+                "symbol": symbol,
+                "decision": decision,
+                "reason": reason,
+            }
+        )
+        if len(self.eval_radar) > 10:
+            self.eval_radar = self.eval_radar[-10:]
+
+    def load_cloud_config(self) -> tuple[bool, str]:
+        cfg = self.bridge.fetch_bot_config(self.account_id)
+        if not cfg:
+            return False, "No bot_configs row found in Supabase"
+        try:
+            new_risk = RiskConfig(
+                sizing_mode=cfg["sizing_mode"],
+                risk_per_trade_pct=float(cfg["risk_per_trade_pct"]),
+                fixed_lot_size=float(cfg["fixed_lot_size"]),
+                daily_dd_soft_pause_pct=float(cfg["daily_dd_soft_pause_pct"]),
+                daily_dd_hard_close_pct=float(cfg["daily_dd_hard_close_pct"]),
+                max_daily_loss_pct=float(cfg["max_daily_loss_pct"]),
+                max_overall_dd_pct=float(cfg["max_overall_dd_pct"]),
+                auto_close_on_daily_cb=bool(cfg["auto_close_on_daily_cb"]),
+                auto_close_on_overall_cb=bool(cfg["auto_close_on_overall_cb"]),
+                max_open_positions=int(cfg["max_open_positions"]),
+                max_positions_per_symbol=int(cfg["max_positions_per_symbol"]),
+                min_rr_ratio=float(cfg["min_rr_ratio"]),
+                max_margin_usage_pct=float(cfg["max_margin_usage_pct"]),
+                min_margin_level_pct=float(cfg["min_margin_level_pct"]),
+                est_commission_per_lot=float(cfg.get("est_commission_per_lot", 0.0)),
+            )
+            params_raw = cfg.get("strategy_params") or {}
+            new_params = SnRStrategyParams(**params_raw)
+        except (ValidationError, KeyError, ValueError) as exc:
+            return False, f"Invalid config rejected (keeping previous valid config): {exc}"
+
+        self.risk_config = new_risk
+        self.risk_manager = RiskManager(new_risk, DSTSessionFilter())
+        self.strategy = SnRMultiTFStrategy(new_params)
+        self.circuit_breaker_tripped = bool(cfg.get("circuit_breaker_tripped", False))
+
+        rules_rows = self.bridge.fetch_symbol_rules(self.account_id)
+        if rules_rows:
+            loaded: dict[str, SymbolSessionRule] = {}
+            for r in rules_rows:
+                rule = SymbolSessionRule(
+                    canonical_symbol=r["canonical_symbol"],
+                    broker_symbol=r["broker_symbol"],
+                    is_enabled=bool(r["is_enabled"]),
+                    max_spread_points=int(r["max_spread_points"]),
+                    max_deviation_points=int(r["max_deviation_points"]),
+                    trade_24_7=bool(r["trade_24_7"]),
+                    allow_weekend=bool(r["allow_weekend"]),
+                    session_asia=bool(r["session_asia"]),
+                    session_london=bool(r["session_london"]),
+                    session_new_york=bool(r["session_new_york"]),
+                    blackout_windows=r.get("blackout_windows") or [],
+                    auto_close_before_swap=bool(r.get("auto_close_before_swap", False)),
+                    swap_close_utc_hhmm=str(r.get("swap_close_utc_hhmm", "23:45")),
+                )
+                loaded[rule.canonical_symbol] = rule
+            self.symbol_rules = loaded
+
+        return True, f"Loaded config v{cfg.get('config_version', 1)} ({len(self.symbol_rules)} symbols)"
+
+    def preflight_reconcile(self) -> bool:
+        """Mandatory PREFLIGHT_RECONCILE gate before entering PAUSED or RUNNING."""
+        self.bot_state = "PREFLIGHT_RECONCILE"
+        report = self.connector.run_preflight()
+        if not report.ok or report.account is None:
+            self.bot_state = "ERROR_RECONNECT"
+            logger.error("Preflight failed: %s", report.errors)
+            return False
+
+        self.server_offset_seconds = report.server_offset_seconds
+        acc = report.account
+
+        cloud_acc = self.bridge.find_account(
+            account_id=self.settings.tradefx_account_id,
+            mt5_login=acc.login,
+            mt5_server=acc.server,
+        )
+        if not cloud_acc:
+            self.bot_state = "ERROR_RECONNECT"
+            logger.error(
+                "No trading_accounts row in Supabase for login=%s server=%s. "
+                "Open Web Dashboard and click 'Setup Cepat Exness Demo' first.",
+                acc.login,
+                acc.server,
+            )
+            return False
+
+        self.account_id = str(cloud_acc["id"])
+        self.owner_id = str(cloud_acc["owner_id"])
+        self.magic_number = int(cloud_acc["magic_number"])
+        self.initial_balance = float(cloud_acc["initial_balance"])
+        self.safe_boot_paused = bool(cloud_acc.get("safe_boot_paused", True))
+        self.executor = MT5OrderExecutor(self.connector, magic_number=self.magic_number)
+
+        ok, msg = self.load_cloud_config()
+        if not ok:
+            logger.error("Config load failed: %s", msg)
+            self.bot_state = "PAUSED"
+            return False
+
+        # Reconcile or initialize account_runtime_state
+        today_str = datetime.now(UTC).strftime("%Y-%m-%d")
+        rt = self.bridge.fetch_runtime_state(self.account_id)
+        if rt:
+            self.high_water_mark = max(float(rt["high_water_mark"]), acc.equity)
+            self.daily_reset_date = str(rt["daily_reset_date"])
+            self.last_processed_bars = dict(rt.get("last_processed_bars") or {})
+            if self.daily_reset_date == today_str:
+                self.daily_start_balance = float(rt["daily_start_balance"])
+                self.daily_start_equity = float(rt["daily_start_equity"])
+            else:
+                self.daily_reset_date = today_str
+                self.daily_start_balance = acc.balance
+                self.daily_start_equity = acc.equity
+        else:
+            self.high_water_mark = max(self.initial_balance, acc.equity)
+            self.daily_reset_date = today_str
+            self.daily_start_balance = acc.balance
+            self.daily_start_equity = acc.equity
+
+        self._persist_runtime_state()
+
+        # Decide initial operational state (honors circuit_breaker and safe_boot_paused)
+        cfg = self.bridge.fetch_bot_config(self.account_id) or {}
+        if self.circuit_breaker_tripped:
+            self.bot_state = "CIRCUIT_BREAKER_TRIPPED"
+        elif self.safe_boot_paused or not bool(cfg.get("is_running", False)):
+            self.bot_state = "PAUSED"
+        else:
+            self.bot_state = "RUNNING"
+
+        self.push_heartbeat(force=True)
+        return True
+
+    def _persist_runtime_state(self) -> None:
+        self.bridge.upsert_runtime_state(
+            {
+                "account_id": self.account_id,
+                "owner_id": self.owner_id,
+                "high_water_mark": round(self.high_water_mark, 2),
+                "daily_start_balance": round(self.daily_start_balance, 2),
+                "daily_start_equity": round(self.daily_start_equity, 2),
+                "daily_reset_date": self.daily_reset_date,
+                "last_processed_bars": self.last_processed_bars,
+            }
+        )
+
+    def _build_portfolio(self) -> tuple[PortfolioState, dict[str, int], list[Any]]:
+        acc = self.connector.get_account_snapshot()
+        mt5 = self.connector._get_mt5()
+        positions = list(mt5.positions_get() or [])
+        bot_positions = [p for p in positions if int(p.magic) == self.magic_number]
+        floating_swap = sum(float(getattr(p, "swap", 0.0)) for p in positions)
+        est_exit_comm = sum(
+            float(getattr(p, "volume", 0.0)) * self.risk_config.est_commission_per_lot
+            for p in positions
+        )
+
+        self.high_water_mark = max(self.high_water_mark, acc.equity)
+        portfolio = PortfolioState(
+            balance=acc.balance,
+            equity=acc.equity,
+            free_margin=acc.free_margin,
+            margin_used=acc.margin,
+            initial_balance=self.initial_balance,
+            high_water_mark=self.high_water_mark,
+            daily_start_balance=self.daily_start_balance,
+            daily_start_equity=self.daily_start_equity,
+            floating_swap=floating_swap,
+            estimated_open_exit_commission=est_exit_comm,
+            open_positions_total=len(bot_positions),
+            open_positions_for_symbol=0,
+            is_running=self.bot_state == "RUNNING",
+            circuit_breaker_tripped=self.circuit_breaker_tripped,
+            algo_trading_allowed=acc.algo_trading_allowed,
+            margin_mode=acc.margin_mode,
+        )
+
+        live_spreads: dict[str, int] = {}
+        for canonical, rule in self.symbol_rules.items():
+            info = mt5.symbol_info(rule.broker_symbol)
+            if info is not None:
+                live_spreads[canonical] = int(info.spread)
+
+        return portfolio, live_spreads, bot_positions
+
+    def sync_open_positions_to_db(self, bot_positions: list[Any]) -> None:
+        if not bot_positions:
+            return
+        broker_to_canonical = {r.broker_symbol: c for c, r in self.symbol_rules.items()}
+        rows: list[dict[str, Any]] = []
+        for p in bot_positions:
+            b_sym = str(p.symbol)
+            rows.append(
+                {
+                    "account_id": self.account_id,
+                    "owner_id": self.owner_id,
+                    "mt5_position_id": int(p.ticket),
+                    "magic_number": int(p.magic),
+                    "canonical_symbol": broker_to_canonical.get(b_sym, b_sym),
+                    "broker_symbol": b_sym,
+                    "side": "BUY" if int(p.type) == 0 else "SELL",
+                    "requested_volume": float(p.volume),
+                    "filled_volume": float(p.volume),
+                    "open_price": float(p.price_open),
+                    "stop_loss": float(p.sl) if float(p.sl) > 0 else None,
+                    "take_profit": float(p.tp) if float(p.tp) > 0 else None,
+                    "swap": float(getattr(p, "swap", 0.0)),
+                    "net_profit": float(getattr(p, "profit", 0.0)) + float(getattr(p, "swap", 0.0)),
+                    "status": "OPEN",
+                    "strategy_code": self.strategy.code,
+                    "opened_at": datetime.fromtimestamp(int(p.time), tz=UTC).isoformat(),
+                }
+            )
+        self.bridge.upsert_trades(rows)
+
+    def push_heartbeat(self, *, force: bool = False) -> None:
+        now_mono = time.monotonic()
+        interval = 15.0 if self.bot_state == "RUNNING" else 30.0
+        if not force and (now_mono - self._last_heartbeat_ts) < interval:
+            return
+
+        portfolio, live_spreads, bot_positions = self._build_portfolio()
+        dd = self.risk_manager.evaluate_drawdown(portfolio)
+        daily_pnl = portfolio.true_equity - self.daily_start_equity
+        margin_level = (
+            (portfolio.equity / portfolio.margin_used) * 100.0 if portfolio.margin_used > 0 else None
+        )
+
+        self.bridge.upsert_heartbeat(
+            account_id=self.account_id,
+            owner_id=self.owner_id,
+            instance_id=self.instance_id,
+            bot_state=self.bot_state,
+            mt5_connected=True,
+            algo_trading_allowed=portfolio.algo_trading_allowed,
+            balance=portfolio.balance,
+            equity=portfolio.equity,
+            free_margin=portfolio.free_margin,
+            margin_level_pct=margin_level,
+            floating_pnl=portfolio.true_equity - portfolio.balance,
+            daily_pnl=daily_pnl,
+            daily_dd_used_pct=dd.daily_dd_pct,
+            overall_dd_used_pct=dd.overall_dd_pct,
+            open_positions_count=len(bot_positions),
+            live_spreads=live_spreads,
+            last_eval_summary=self.eval_radar,
+            engine_version=self.settings.engine_version,
+        )
+        self._last_heartbeat_ts = now_mono
+
+        if force or (now_mono - self._last_snapshot_ts) >= 900.0:
+            self.bridge.insert_equity_snapshot(
+                account_id=self.account_id,
+                owner_id=self.owner_id,
+                balance=portfolio.balance,
+                equity=portfolio.equity,
+                daily_pnl=daily_pnl,
+            )
+            self._last_snapshot_ts = now_mono
+
+    def process_commands(self) -> int:
+        cmds = self.bridge.claim_pending_commands(self.account_id, self.instance_id)
+        for cmd in cmds:
+            cmd_id = str(cmd["id"])
+            ctype = str(cmd["command_type"])
+            payload = cmd.get("payload") or {}
+            logger.info("Processing command %s (%s)", ctype, cmd_id)
+
+            if ctype == "START":
+                if self.circuit_breaker_tripped:
+                    self.bridge.complete_command(
+                        cmd_id, status="FAILED", result_message="Circuit breaker active; send RESET_CB first"
+                    )
+                    continue
+                self.bot_state = "RUNNING"
+                self.bridge.update_bot_config_state(self.account_id, is_running=True)
+                self.bridge.complete_command(cmd_id, status="EXECUTED", result_message="Bot started")
+            elif ctype == "PAUSE":
+                self.bot_state = "PAUSED"
+                self.bridge.update_bot_config_state(self.account_id, is_running=False)
+                self.bridge.complete_command(cmd_id, status="EXECUTED", result_message="Bot paused safely")
+            elif ctype == "SYNC_NOW":
+                _, _, bot_positions = self._build_portfolio()
+                self.sync_open_positions_to_db(bot_positions)
+                self.push_heartbeat(force=True)
+                self.bridge.complete_command(cmd_id, status="EXECUTED", result_message="Synced now")
+            elif ctype == "RELOAD_CONFIG":
+                ok, msg = self.load_cloud_config()
+                self.bridge.complete_command(
+                    cmd_id, status="EXECUTED" if ok else "FAILED", result_message=msg
+                )
+            elif ctype == "RESET_CB":
+                self.circuit_breaker_tripped = False
+                self.bot_state = "PAUSED"
+                self.bridge.update_bot_config_state(
+                    self.account_id,
+                    is_running=False,
+                    circuit_breaker_tripped=False,
+                    circuit_breaker_reason=None,
+                )
+                self.bridge.complete_command(
+                    cmd_id, status="EXECUTED", result_message="Circuit breaker reset; bot in PAUSED state"
+                )
+            elif ctype in ("PANIC_CLOSE_BOT", "PANIC_CLOSE_ALL"):
+                only_bot = ctype == "PANIC_CLOSE_BOT"
+                res = self.executor.close_positions_batch(only_bot_magic=only_bot)
+                # Always force PAUSED even on PARTIAL_FAILED
+                self.bot_state = "PAUSED"
+                self.bridge.update_bot_config_state(self.account_id, is_running=False)
+                self.bridge.complete_command(
+                    cmd_id,
+                    status=res.status,
+                    result_message=f"Closed={len(res.closed_positions)} Failed={len(res.failed_positions)}",
+                    result_payload={
+                        "closed": res.closed_positions,
+                        "failed": res.failed_positions,
+                    },
+                )
+            elif ctype == "CLOSE_TICKET":
+                target_id = int(payload.get("mt5_position_id", 0))
+                mt5 = self.connector._get_mt5()
+                positions = list(mt5.positions_get() or [])
+                match = next((p for p in positions if int(p.ticket) == target_id), None)
+                if not match:
+                    self.bridge.complete_command(
+                        cmd_id, status="FAILED", result_message=f"Position #{target_id} not open"
+                    )
+                else:
+                    res = self.executor.close_position(match)
+                    self.bridge.complete_command(
+                        cmd_id,
+                        status="EXECUTED" if res.ok else "FAILED",
+                        result_message=res.message,
+                    )
+            else:
+                self.bridge.complete_command(
+                    cmd_id, status="FAILED", result_message=f"Unknown command {ctype}"
+                )
+        if cmds:
+            self.push_heartbeat(force=True)
+        return len(cmds)
+
+    def check_circuit_breaker_and_swap_guard(self, utc_now: datetime) -> None:
+        portfolio, _, bot_positions = self._build_portfolio()
+        dd = self.risk_manager.evaluate_drawdown(portfolio)
+
+        if dd.cb_level in (
+            CircuitBreakerLevel.DAILY_HARD_CLOSE,
+            CircuitBreakerLevel.OVERALL_HARD_CLOSE,
+        ):
+            if dd.should_close_positions and bot_positions:
+                self.executor.close_positions_batch(only_bot_magic=True)
+            self.circuit_breaker_tripped = True
+            self.bot_state = "CIRCUIT_BREAKER_TRIPPED"
+            reason = f"{dd.cb_level.value} (Daily={dd.daily_dd_pct}%, Overall={dd.overall_dd_pct}%)"
+            self.bridge.update_bot_config_state(
+                self.account_id,
+                is_running=False,
+                circuit_breaker_tripped=True,
+                circuit_breaker_reason=reason,
+            )
+            self.bridge.insert_alert_log(
+                account_id=self.account_id,
+                owner_id=self.owner_id,
+                severity="CRITICAL",
+                category="CIRCUIT_BREAKER",
+                message=reason,
+            )
+            self._record_radar("PORTFOLIO", "CB_TRIP", reason)
+            self.push_heartbeat(force=True)
+            return
+
+        # Swap-Free Auto-Close Before Rollover (e.g. BTCUSDm before 23:45 UTC)
+        for pos in bot_positions:
+            for rule in self.symbol_rules.values():
+                if (
+                    str(pos.symbol) == rule.broker_symbol
+                    and rule.auto_close_before_swap
+                    and is_past_swap_cutoff(utc_now, rule.swap_close_utc_hhmm)
+                ):
+                    res = self.executor.close_position(pos, comment="TradeFX_SWAP_GUARD")
+                    self._record_radar(
+                        rule.canonical_symbol,
+                        "SWAP_CLOSE" if res.ok else "SWAP_CLOSE_ERR",
+                        f"Auto-close before {rule.swap_close_utc_hhmm} UTC ({res.message})",
+                    )
+
+    def evaluate_signals_once(self) -> None:
+        if self.bot_state != "RUNNING":
+            return
+        utc_now = datetime.now(UTC)
+        portfolio, _, bot_positions = self._build_portfolio()
+        for canonical, rule in self.symbol_rules.items():
+            if not rule.is_enabled:
+                continue
+            try:
+                spec = self.connector.inspect_symbol(canonical, rule.broker_symbol)
+                ltf_df = self.connector.fetch_ohlcv_utc(
+                    rule.broker_symbol,
+                    self.strategy.params.ltf_timeframe,
+                    bars=120,
+                    server_offset_seconds=self.server_offset_seconds,
+                )
+                bar_key = f"{canonical}:{self.strategy.params.ltf_timeframe}"
+                latest_bar_iso = str(ltf_df["time"].iloc[-1])
+                if self.last_processed_bars.get(bar_key) == latest_bar_iso:
+                    continue
+
+                htf_df = self.connector.fetch_ohlcv_utc(
+                    rule.broker_symbol,
+                    self.strategy.params.htf_timeframe,
+                    bars=160,
+                    server_offset_seconds=self.server_offset_seconds,
+                )
+                sig = self.strategy.evaluate(
+                    canonical_symbol=canonical,
+                    htf_df=htf_df,
+                    ltf_df=ltf_df,
+                    current_bid=spec.bid,
+                    current_ask=spec.ask,
+                    used_zone_counts=self.used_zone_counts,
+                )
+                self.last_processed_bars[bar_key] = latest_bar_iso
+                self._persist_runtime_state()
+
+                if sig.action == SignalAction.HOLD:
+                    self._record_radar(canonical, "HOLD", sig.reason)
+                    continue
+
+                sym_open = sum(1 for p in bot_positions if str(p.symbol) == rule.broker_symbol)
+                sym_portfolio = PortfolioState(
+                    **{**portfolio.__dict__, "open_positions_for_symbol": sym_open}
+                )
+                decision = self.risk_manager.evaluate_entry(
+                    utc_now=utc_now,
+                    side=sig.action.value,
+                    entry_price=sig.entry_price,
+                    stop_loss=sig.stop_loss,
+                    take_profit=sig.take_profit,
+                    symbol_spec=spec,
+                    symbol_rule=rule,
+                    portfolio=sym_portfolio,
+                    profit_calc=self.connector.calc_profit,
+                    margin_calc=self.connector.calc_margin,
+                )
+                if not decision.approved:
+                    self._record_radar(canonical, "SKIP", decision.reason)
+                    continue
+
+                exec_res = self.executor.open_market_order(
+                    broker_symbol=rule.broker_symbol,
+                    side=sig.action.value,
+                    volume=decision.lot_size,
+                    stop_loss=sig.stop_loss,
+                    take_profit=sig.take_profit,
+                    deviation_points=rule.max_deviation_points,
+                    comment=f"TFX_{canonical}",
+                )
+                if exec_res.ok:
+                    if sig.zone_id:
+                        self.used_zone_counts[sig.zone_id] = (
+                            self.used_zone_counts.get(sig.zone_id, 0) + 1
+                        )
+                    self._record_radar(canonical, sig.action.value, f"FILLED {decision.lot_size} lot")
+                    _, _, fresh_pos = self._build_portfolio()
+                    self.sync_open_positions_to_db(fresh_pos)
+                else:
+                    self._record_radar(canonical, "ORDER_ERR", exec_res.message)
+            except Exception as exc:
+                logger.exception("Evaluation error for %s", canonical)
+                self._record_radar(canonical, "ERROR", str(exc)[:80])
+
+    def run_forever(self, *, once: bool = False, poll_seconds: float = 5.0) -> None:
+        if not self.preflight_reconcile():
+            raise RuntimeError("Preflight reconciliation failed; check logs and Supabase account setup.")
+        logger.info(
+            "TradeFX Live Worker ONLINE | account=%s | state=%s | instance=%s",
+            self.account_id,
+            self.bot_state,
+            self.instance_id,
+        )
+        while True:
+            self.process_commands()
+            self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
+            self.evaluate_signals_once()
+            self.push_heartbeat()
+            if once:
+                break
+            time.sleep(poll_seconds)
