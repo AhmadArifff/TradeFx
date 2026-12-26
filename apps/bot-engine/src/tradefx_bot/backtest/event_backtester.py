@@ -73,6 +73,7 @@ class EventBacktester:
         volume_max: float = 100.0,
         volume_step: float = 0.01,
         slippage_points: int = 2,
+        auto_be_rr: float | None = None,
         profit_sharing_config: ProfitSharingConfig | None = None,
     ) -> None:
         self.strategy = strategy
@@ -86,6 +87,7 @@ class EventBacktester:
         self.volume_max = volume_max
         self.volume_step = volume_step
         self.slippage_points = slippage_points
+        self.auto_be_rr = auto_be_rr
         self.barakah_calc = BarakahProfitSharingCalculator(profit_sharing_config)
 
     def _sim_profit(
@@ -166,20 +168,35 @@ class EventBacktester:
 
                 if open_pos["side"] == "BUY":
                     if bar_low <= open_pos["sl"]:
-                        hit_reason = "SL_HIT"
+                        hit_reason = "BE_HIT" if open_pos.get("be_active") else "SL_HIT"
                         exit_price = open_pos["sl"] - slip_px
                     elif bar_high >= open_pos["tp"]:
                         hit_reason = "TP_HIT"
                         exit_price = open_pos["tp"]
+                    elif (
+                        self.auto_be_rr is not None
+                        and not open_pos.get("be_active")
+                        and bar_high >= open_pos["entry_price"] + open_pos["initial_risk"] * self.auto_be_rr
+                    ):
+                        # Conservative: move SL to BE for subsequent bars only (no intra-bar look-ahead)
+                        open_pos["sl"] = open_pos["entry_price"]
+                        open_pos["be_active"] = True
                 else:
                     ask_high = bar_high + spread_px
                     ask_low = bar_low + spread_px
                     if ask_high >= open_pos["sl"]:
-                        hit_reason = "SL_HIT"
+                        hit_reason = "BE_HIT" if open_pos.get("be_active") else "SL_HIT"
                         exit_price = open_pos["sl"] + slip_px
                     elif ask_low <= open_pos["tp"]:
                         hit_reason = "TP_HIT"
                         exit_price = open_pos["tp"]
+                    elif (
+                        self.auto_be_rr is not None
+                        and not open_pos.get("be_active")
+                        and ask_low <= open_pos["entry_price"] - open_pos["initial_risk"] * self.auto_be_rr
+                    ):
+                        open_pos["sl"] = open_pos["entry_price"]
+                        open_pos["be_active"] = True
 
                 if hit_reason is not None:
                     gross = self._sim_profit(
@@ -245,14 +262,16 @@ class EventBacktester:
                 "used_zone_counts": used_zone_counts,
                 "bars_since_last_sl": bars_since_last_sl,
             }
-            if hasattr(self.strategy, "_htf_cache_key"):
+            if hasattr(self.strategy, "supports_precomputed_atr") or hasattr(self.strategy, "_htf_cache_key"):
                 eval_kwargs["precomputed_ltf_atr"] = float(ltf_atr_arr[idx])
 
             signal = self.strategy.evaluate(**eval_kwargs)
             if signal.action == SignalAction.HOLD:
                 continue
 
-            entry_px = (cur_ask + slip_px) if signal.action == SignalAction.BUY else (cur_bid - slip_px)
+            # Match live MT5: validate RR/stops/lot at quoted pre-slippage price, then simulate fill slippage
+            quoted_entry = cur_ask if signal.action == SignalAction.BUY else cur_bid
+            fill_entry = (cur_ask + slip_px) if signal.action == SignalAction.BUY else (cur_bid - slip_px)
             spec = SymbolSpec(
                 canonical_symbol=self.symbol_rule.canonical_symbol,
                 broker_symbol=self.symbol_rule.broker_symbol,
@@ -290,7 +309,7 @@ class EventBacktester:
             decision = self.risk_manager.evaluate_entry(
                 utc_now=bar_time.to_pydatetime(),
                 side=signal.action.value,
-                entry_price=entry_px,
+                entry_price=quoted_entry,
                 stop_loss=signal.stop_loss,
                 take_profit=signal.take_profit,
                 symbol_spec=spec,
@@ -307,9 +326,11 @@ class EventBacktester:
             open_pos = {
                 "side": signal.action.value,
                 "entry_time": bar_time,
-                "entry_price": round(entry_px, 5),
+                "entry_price": round(fill_entry, 5),
                 "sl": signal.stop_loss,
                 "tp": signal.take_profit,
+                "initial_risk": abs(fill_entry - signal.stop_loss),
+                "be_active": False,
                 "volume": decision.lot_size,
                 "session_tag": decision.session_tag,
                 "zone_id": signal.zone_id,

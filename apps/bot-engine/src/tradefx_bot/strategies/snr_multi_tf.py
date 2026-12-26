@@ -73,7 +73,12 @@ class SnRMultiTFStrategy(BaseStrategy):
 
         times_ns = _series_to_utc_ns(htf_df["time"])
         bar_dur_ns = _infer_bar_dur_ns(times_ns, default_minutes=60)
-        as_of_ns = int(pd.Timestamp(as_of_utc).tz_convert("UTC").value) if pd.Timestamp(as_of_utc).tzinfo else int(pd.Timestamp(as_of_utc, tz="UTC").value)
+        as_of_ts = pd.Timestamp(as_of_utc)
+        as_of_ns = int(
+            (as_of_ts.tz_convert("UTC") if as_of_ts.tzinfo else as_of_ts.tz_localize("UTC"))
+            .as_unit("ns")
+            .value
+        )
 
         atr_vals = compute_atr(htf_df, 14).to_numpy(dtype=float)
         highs = htf_df["high"].to_numpy(dtype=float)

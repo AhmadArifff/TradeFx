@@ -20,7 +20,8 @@ from tradefx_bot.mt5.connector import MT5Connector
 from tradefx_bot.mt5.order_executor import MT5OrderExecutor
 from tradefx_bot.risk.risk_manager import CircuitBreakerLevel, PortfolioState, RiskManager
 from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
-from tradefx_bot.strategies.base import SignalAction
+from tradefx_bot.strategies.base import BaseStrategy, SignalAction
+from tradefx_bot.strategies.factory import build_strategy
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
 from tradefx_bot.sync.reconciler import (
     aggregate_closed_deals,
@@ -72,7 +73,8 @@ class LiveBotWorker:
 
         self.risk_config = RiskConfig(est_commission_per_lot=settings.est_commission_per_lot)
         self.risk_manager = RiskManager(self.risk_config, DSTSessionFilter())
-        self.strategy = SnRMultiTFStrategy(SnRStrategyParams())
+        self.strategy: BaseStrategy = SnRMultiTFStrategy(SnRStrategyParams())
+        self.auto_be_rr: float | None = None
         self.symbol_rules: dict[str, SymbolSessionRule] = settings.default_symbol_rules()
         self.circuit_breaker_tripped = False
         self.server_offset_seconds = 0
@@ -116,14 +118,18 @@ class LiveBotWorker:
                 min_margin_level_pct=float(cfg["min_margin_level_pct"]),
                 est_commission_per_lot=float(cfg.get("est_commission_per_lot", 0.0)),
             )
-            params_raw = cfg.get("strategy_params") or {}
-            new_params = SnRStrategyParams(**params_raw)
+            params_raw = dict(cfg.get("strategy_params") or {})
+            strategy_code = str(cfg.get("strategy_code") or "SNR_MULTI_TF_V1")
+            raw_be = params_raw.get("auto_be_rr")
+            new_auto_be = float(raw_be) if raw_be is not None and float(raw_be) > 0 else None
+            new_strategy = build_strategy(strategy_code, params_raw)
         except (ValidationError, KeyError, ValueError) as exc:
             return False, f"Invalid config rejected (keeping previous valid config): {exc}"
 
         self.risk_config = new_risk
         self.risk_manager = RiskManager(new_risk, DSTSessionFilter())
-        self.strategy = SnRMultiTFStrategy(new_params)
+        self.strategy = new_strategy
+        self.auto_be_rr = new_auto_be
         self.circuit_breaker_tripped = bool(cfg.get("circuit_breaker_tripped", False))
 
         rules_rows = self.bridge.fetch_symbol_rules(self.account_id)
@@ -565,6 +571,35 @@ class LiveBotWorker:
                         "SWAP_CLOSE" if res.ok else "SWAP_CLOSE_ERR",
                         f"Auto-close before {rule.swap_close_utc_hhmm} UTC ({res.message})",
                     )
+
+        # Live Auto-Breakeven Guard (moves SL to open_price once profit >= auto_be_rr * initial_risk)
+        if self.auto_be_rr is not None and bot_positions:
+            mt5 = self.connector._get_mt5()
+            for pos in bot_positions:
+                open_px = float(pos.price_open)
+                cur_sl = float(pos.sl)
+                if cur_sl <= 0:
+                    continue
+                is_buy = int(pos.type) == 0
+                # Skip if already at or better than breakeven
+                if (is_buy and cur_sl >= open_px) or (not is_buy and cur_sl <= open_px):
+                    continue
+                init_risk = abs(open_px - cur_sl)
+                if init_risk <= 0:
+                    continue
+                tick = mt5.symbol_info_tick(str(pos.symbol))
+                if tick is None:
+                    continue
+                cur_px = float(tick.bid) if is_buy else float(tick.ask)
+                favorable = (cur_px - open_px) if is_buy else (open_px - cur_px)
+                if favorable >= init_risk * self.auto_be_rr:
+                    mod = self.executor.modify_position_sltp(pos, new_sl=open_px)
+                    if mod.ok:
+                        self._record_radar(
+                            str(pos.symbol),
+                            "AUTO_BE",
+                            f"Moved SL to BE ({open_px}) on #{int(pos.ticket)}",
+                        )
 
     def evaluate_signals_once(self) -> None:
         if self.bot_state != "RUNNING":

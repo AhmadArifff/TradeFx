@@ -13,10 +13,19 @@ import pandas as pd
 from dotenv import load_dotenv
 
 from tradefx_bot.backtest.event_backtester import EventBacktester
-from tradefx_bot.core.config import BotSettings, RiskConfig, SnRStrategyParams
+from tradefx_bot.core.config import (
+    BotSettings,
+    RiskConfig,
+    SMCStrategyParams,
+    SnDStrategyParams,
+    SnRStrategyParams,
+)
 from tradefx_bot.core.lock import AccountProcessLock
 from tradefx_bot.mt5.connector import MT5Connector
 from tradefx_bot.mt5.order_executor import MT5OrderExecutor
+from tradefx_bot.strategies.factory import SUPPORTED_STRATEGIES, build_strategy
+from tradefx_bot.strategies.smc_strategy import SMCStrategy
+from tradefx_bot.strategies.snd_strategy import SnDStrategy
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
 from tradefx_bot.sync.migrator import apply_supabase_migrations, verify_supabase_schema
 from tradefx_bot.sync.supabase_bridge import SupabaseBridge
@@ -86,6 +95,8 @@ def cmd_backtest(
     symbol: str,
     initial_balance: float,
     currency: str = "USD",
+    strategy_code: str = "SMC_V1",
+    auto_be_rr: float | None = None,
     upload: bool = False,
 ) -> int:
     canonical = symbol.upper()
@@ -106,15 +117,30 @@ def cmd_backtest(
     point = 0.001 if canonical == "XAUUSD" else 0.01
     contract_size = 100.0 if canonical == "XAUUSD" else 1.0
     leverage = 100 if canonical == "XAUUSD" else 20
-    params = SnRStrategyParams()
+
+    # Walk-Forward verified defaults when running SMC_V1
+    default_override = (
+        {
+            "require_bos": False,
+            "use_htf_ema_filter": True,
+            "sl_buffer_atr_mult": 1.2,
+            "min_sl_atr_mult": 1.2,
+            "min_rr_ratio": 2.5,
+        }
+        if strategy_code.upper() == "SMC_V1"
+        else {}
+    )
+    strategy = build_strategy(strategy_code, default_override)
+    params = strategy.params
 
     bt = EventBacktester(
-        strategy=SnRMultiTFStrategy(params),
+        strategy=strategy,
         risk_config=RiskConfig(est_commission_per_lot=settings.est_commission_per_lot),
         symbol_rule=rules[canonical],
         point=point,
         contract_size=contract_size,
         leverage=leverage,
+        auto_be_rr=auto_be_rr,
     )
     res = bt.run(
         htf_df=htf_df,
@@ -248,6 +274,76 @@ def cmd_tune(settings: BotSettings, symbol: str, initial_balance: float) -> int:
     return 0
 
 
+def cmd_compare(settings: BotSettings, symbol: str, initial_balance: float) -> int:
+    """Honest 70/30 Walk-Forward comparison across SnR, SnD, and SMC (with & without Auto-BE 1:1)."""
+    canonical = symbol.upper()
+    rules = settings.default_symbol_rules()
+    if canonical not in rules:
+        print(f"Unknown symbol '{canonical}'.")
+        return 1
+    htf_path = settings.data_dir / "ohlcv" / f"{canonical}_H1.parquet"
+    ltf_path = settings.data_dir / "ohlcv" / f"{canonical}_M15.parquet"
+    if not htf_path.exists() or not ltf_path.exists():
+        print("Missing parquet data. Run `tradefx fetch-data --bars 10000` first.")
+        return 1
+
+    htf_df = pd.read_parquet(htf_path)
+    ltf_df = pd.read_parquet(ltf_path)
+    split_idx = int(len(ltf_df) * 0.70)
+    ltf_is = ltf_df.iloc[:split_idx].reset_index(drop=True)
+    ltf_oos = ltf_df.iloc[max(0, split_idx - 80) :].reset_index(drop=True)
+
+    point = 0.001 if canonical == "XAUUSD" else 0.01
+    contract_size = 100.0 if canonical == "XAUUSD" else 1.0
+    leverage = 100 if canonical == "XAUUSD" else 20
+
+    # (label, strategy_factory, auto_be_rr)
+    configs = [
+        ("SnR_Wider(SL1.0,NoBE)", lambda: SnRMultiTFStrategy(SnRStrategyParams(fractal_period=3, min_zone_touches=2, zone_padding_atr_mult=0.40, sl_buffer_atr_mult=1.00, use_htf_ema_filter=True, min_rr_ratio=2.0)), None),
+        ("SnD_EMA(SL1.0,NoBE)", lambda: SnDStrategy(SnDStrategyParams(sl_buffer_atr_mult=1.0, min_sl_atr_mult=1.0, use_htf_ema_filter=True, require_pattern=True, min_rr_ratio=2.0)), None),
+        ("SnD_EMA(SL1.0,BE1.0)", lambda: SnDStrategy(SnDStrategyParams(sl_buffer_atr_mult=1.0, min_sl_atr_mult=1.0, use_htf_ema_filter=True, require_pattern=True, min_rr_ratio=2.0)), 1.0),
+        ("SnD_Mom(SL1.2,NoBE)", lambda: SnDStrategy(SnDStrategyParams(impulse_body_atr_mult=1.0, sl_buffer_atr_mult=1.2, min_sl_atr_mult=1.2, use_htf_ema_filter=True, require_pattern=False, min_rr_ratio=2.0)), None),
+        ("SnD_Mom(SL1.2,BE1.0)", lambda: SnDStrategy(SnDStrategyParams(impulse_body_atr_mult=1.0, sl_buffer_atr_mult=1.2, min_sl_atr_mult=1.2, use_htf_ema_filter=True, require_pattern=False, min_rr_ratio=2.0)), 1.0),
+        ("SMC_BOS_FVG(NoBE)", lambda: SMCStrategy(SMCStrategyParams(require_bos=True, require_sweep=False, sl_buffer_atr_mult=1.0, min_sl_atr_mult=1.0, min_rr_ratio=2.0)), None),
+        ("SMC_BOS_FVG(BE1.0)", lambda: SMCStrategy(SMCStrategyParams(require_bos=True, require_sweep=False, sl_buffer_atr_mult=1.0, min_sl_atr_mult=1.0, min_rr_ratio=2.0)), 1.0),
+        ("SMC_BOS+EMA(SL1.2,NoBE)", lambda: SMCStrategy(SMCStrategyParams(require_bos=True, use_htf_ema_filter=True, sl_buffer_atr_mult=1.2, min_sl_atr_mult=1.2, min_rr_ratio=2.0)), None),
+        ("SMC_BOS+EMA(SL1.2,BE1.0)", lambda: SMCStrategy(SMCStrategyParams(require_bos=True, use_htf_ema_filter=True, sl_buffer_atr_mult=1.2, min_sl_atr_mult=1.2, min_rr_ratio=2.0)), 1.0),
+        ("SMC_Sweep(SL1.2,NoBE)", lambda: SMCStrategy(SMCStrategyParams(require_bos=True, require_sweep=True, sl_buffer_atr_mult=1.2, min_sl_atr_mult=1.2, min_rr_ratio=2.0)), None),
+        ("SMC_FVG_EMA(NoBOS,RR2.5)", lambda: SMCStrategy(SMCStrategyParams(require_bos=False, use_htf_ema_filter=True, sl_buffer_atr_mult=1.2, min_sl_atr_mult=1.2, min_rr_ratio=2.5)), None),
+        ("SMC_FVG_EMA(NoBOS,BE1.0)", lambda: SMCStrategy(SMCStrategyParams(require_bos=False, use_htf_ema_filter=True, sl_buffer_atr_mult=1.2, min_sl_atr_mult=1.2, min_rr_ratio=2.5)), 1.0),
+    ]
+
+    print(f"=== Strategy Arena 70/30 Walk-Forward ({canonical} | IS={len(ltf_is)} / OOS={len(ltf_oos)} M15 bars) ===", flush=True)
+    print(f"{'Strategy':<26} | {'IS Trd':>6} {'IS WR%':>7} {'IS PF':>6} {'IS Ret%':>8} | {'OOS Trd':>7} {'OOS WR%':>7} {'OOS PF':>6} {'OOS Ret%':>8} {'OOS DD%':>7}", flush=True)
+    print("-" * 116, flush=True)
+    for label, factory, auto_be in configs:
+        rc = RiskConfig(est_commission_per_lot=settings.est_commission_per_lot)
+        bt_is = EventBacktester(
+            strategy=factory(),
+            risk_config=rc,
+            symbol_rule=rules[canonical],
+            point=point,
+            contract_size=contract_size,
+            leverage=leverage,
+            auto_be_rr=auto_be,
+        ).run(htf_df=htf_df, ltf_df=ltf_is, initial_balance=initial_balance)
+        bt_oos = EventBacktester(
+            strategy=factory(),
+            risk_config=rc,
+            symbol_rule=rules[canonical],
+            point=point,
+            contract_size=contract_size,
+            leverage=leverage,
+            auto_be_rr=auto_be,
+        ).run(htf_df=htf_df, ltf_df=ltf_oos, initial_balance=initial_balance)
+        print(
+            f"{label:<26} | {bt_is.total_trades:>6} {bt_is.win_rate_pct:>6.1f}% {bt_is.profit_factor:>6.2f} {bt_is.net_return_pct:>+7.2f}% "
+            f"| {bt_oos.total_trades:>7} {bt_oos.win_rate_pct:>6.1f}% {bt_oos.profit_factor:>6.2f} {bt_oos.net_return_pct:>+7.2f}% {bt_oos.max_drawdown_pct:>6.2f}%",
+            flush=True,
+        )
+    return 0
+
+
 def cmd_db_migrate() -> int:
     repo_root = Path(__file__).resolve().parents[4]
     load_dotenv(repo_root / ".env")
@@ -355,6 +451,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p_bt = sub.add_parser("backtest", help="Run local event-driven backtest + Barakah 50/50 recap")
     p_bt.add_argument("--symbol", default="XAUUSD", help="Canonical symbol (XAUUSD or BTCUSD)")
+    p_bt.add_argument(
+        "--strategy",
+        default="SMC_V1",
+        choices=SUPPORTED_STRATEGIES,
+        help="Strategy code (SNR_MULTI_TF_V1, SND_V1, SMC_V1)",
+    )
+    p_bt.add_argument("--auto-be", type=float, default=None, help="Optional Auto-Breakeven trigger in R (e.g. 1.0)")
     p_bt.add_argument("--balance", type=float, default=10_000.0)
     p_bt.add_argument("--currency", default="USD", help="Backtest simulation currency (default USD)")
     p_bt.add_argument("--upload", action="store_true", help="Upload summary metrics to Supabase Backtest Lab")
@@ -362,6 +465,10 @@ def main(argv: list[str] | None = None) -> int:
     p_tune = sub.add_parser("tune", help="Run 70/30 walk-forward In-Sample vs Out-of-Sample SnR audit")
     p_tune.add_argument("--symbol", default="XAUUSD", help="Canonical symbol (XAUUSD or BTCUSD)")
     p_tune.add_argument("--balance", type=float, default=10_000.0)
+
+    p_cmp = sub.add_parser("compare", help="Compare SnR, SnD, and SMC (with/without Auto-BE) on 70/30 WF")
+    p_cmp.add_argument("--symbol", default="XAUUSD", help="Canonical symbol (XAUUSD or BTCUSD)")
+    p_cmp.add_argument("--balance", type=float, default=10_000.0)
 
     p_smoke = sub.add_parser("demo-smoke-order", help="Open & immediately close 0.01 lot DEMO test")
     p_smoke.add_argument("--symbol", default="BTCUSD", help="Symbol to smoke-test (default BTCUSD)")
@@ -383,10 +490,14 @@ def main(argv: list[str] | None = None) -> int:
             symbol=args.symbol,
             initial_balance=args.balance,
             currency=args.currency,
+            strategy_code=args.strategy,
+            auto_be_rr=args.auto_be,
             upload=args.upload,
         )
     if args.command == "tune":
         return cmd_tune(settings, symbol=args.symbol, initial_balance=args.balance)
+    if args.command == "compare":
+        return cmd_compare(settings, symbol=args.symbol, initial_balance=args.balance)
     if args.command == "demo-smoke-order":
         return cmd_demo_smoke_order(settings, symbol=args.symbol)
     return 1
