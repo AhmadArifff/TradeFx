@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
 from tradefx_bot.core.config import (
@@ -19,6 +20,7 @@ from tradefx_bot.mt5.connector import MT5_ORDER_FILLING_IOC, SymbolSpec
 from tradefx_bot.risk.risk_manager import PortfolioState, RiskManager
 from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
+from tradefx_bot.strategies.snr_multi_tf import compute_atr
 
 
 @dataclass(frozen=True)
@@ -128,9 +130,22 @@ class EventBacktester:
 
         warmup = max(60, getattr(self.strategy, "params", None).htf_ema_period if hasattr(self.strategy, "params") else 60)
 
+        # Precompute NumPy int64 nanoseconds explicitly (safe across Pandas 2.x and 3.x)
+        ltf_times_ns = ltf["time"].dt.as_unit("ns").astype("int64").to_numpy(dtype=np.int64)
+        htf_times_ns = htf["time"].dt.as_unit("ns").astype("int64").to_numpy(dtype=np.int64)
+        ltf_lows = ltf["low"].to_numpy(dtype=float)
+        ltf_highs = ltf["high"].to_numpy(dtype=float)
+        ltf_closes = ltf["close"].to_numpy(dtype=float)
+        ltf_spreads = (
+            ltf["spread"].fillna(20).to_numpy(dtype=int)
+            if "spread" in ltf.columns
+            else np.full(len(ltf), 20, dtype=int)
+        )
+        ltf_atr_arr = compute_atr(ltf, 14).to_numpy(dtype=float)
+
         for idx in range(warmup, len(ltf)):
-            bar = ltf.iloc[idx]
-            bar_time = pd.Timestamp(bar["time"])
+            bar_ns = int(ltf_times_ns[idx])
+            bar_time = pd.Timestamp(bar_ns, tz="UTC")
             bar_day = bar_time.normalize()
             if current_day is None or bar_day > current_day:
                 current_day = bar_day
@@ -138,19 +153,18 @@ class EventBacktester:
                 daily_start_equity = balance
                 daily_cb_tripped = False
 
-            spread_pts = int(bar["spread"]) if "spread" in bar and pd.notna(bar["spread"]) else 20
+            spread_pts = int(ltf_spreads[idx])
             spread_px = spread_pts * self.point
             slip_px = self.slippage_points * self.point
 
             # 1) Manage existing open position on current bar (conservative: SL checked before TP)
             if open_pos is not None:
-                bar_low = float(bar["low"])
-                bar_high = float(bar["high"])
+                bar_low = float(ltf_lows[idx])
+                bar_high = float(ltf_highs[idx])
                 hit_reason = None
                 exit_price = 0.0
 
                 if open_pos["side"] == "BUY":
-                    # BUY exits on BID (OHLCV is BID)
                     if bar_low <= open_pos["sl"]:
                         hit_reason = "SL_HIT"
                         exit_price = open_pos["sl"] - slip_px
@@ -158,7 +172,6 @@ class EventBacktester:
                         hit_reason = "TP_HIT"
                         exit_price = open_pos["tp"]
                 else:
-                    # SELL exits on ASK (BID + spread)
                     ask_high = bar_high + spread_px
                     ask_low = bar_low + spread_px
                     if ask_high >= open_pos["sl"]:
@@ -207,28 +220,35 @@ class EventBacktester:
             if bars_since_last_sl is not None:
                 bars_since_last_sl += 1
 
-            # 2) If flat, evaluate closed-bar signal on ltf[:idx+1]
+            # 2) If flat, skip fast if spread exceeds cap or outside session before invoking strategy
             if open_pos is not None:
                 continue
-
-            cur_bid = float(bar["close"])
-            cur_ask = cur_bid + spread_px
-
-            # Slice strictly up to idx (zero look-ahead)
-            ltf_slice = ltf.iloc[max(0, idx - 120) : idx + 1]
-            htf_slice = htf[htf["time"] <= bar_time].tail(160)
-            if len(htf_slice) < 30:
+            if spread_pts > self.symbol_rule.max_spread_points:
                 continue
 
-            signal = self.strategy.evaluate(
-                canonical_symbol=self.symbol_rule.canonical_symbol,
-                htf_df=htf_slice,
-                ltf_df=ltf_slice,
-                current_bid=cur_bid,
-                current_ask=cur_ask,
-                used_zone_counts=used_zone_counts,
-                bars_since_last_sl=bars_since_last_sl,
-            )
+            cur_bid = float(ltf_closes[idx])
+            cur_ask = cur_bid + spread_px
+
+            htf_end = int(np.searchsorted(htf_times_ns, bar_ns, side="right"))
+            if htf_end < 30:
+                continue
+            htf_start = max(0, htf_end - 160)
+            htf_slice = htf.iloc[htf_start:htf_end]
+            ltf_slice = ltf.iloc[max(0, idx - 30) : idx + 1]
+
+            eval_kwargs: dict = {
+                "canonical_symbol": self.symbol_rule.canonical_symbol,
+                "htf_df": htf_slice,
+                "ltf_df": ltf_slice,
+                "current_bid": cur_bid,
+                "current_ask": cur_ask,
+                "used_zone_counts": used_zone_counts,
+                "bars_since_last_sl": bars_since_last_sl,
+            }
+            if hasattr(self.strategy, "_htf_cache_key"):
+                eval_kwargs["precomputed_ltf_atr"] = float(ltf_atr_arr[idx])
+
+            signal = self.strategy.evaluate(**eval_kwargs)
             if signal.action == SignalAction.HOLD:
                 continue
 

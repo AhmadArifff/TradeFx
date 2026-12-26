@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from pydantic import ValidationError
@@ -22,6 +22,11 @@ from tradefx_bot.risk.risk_manager import CircuitBreakerLevel, PortfolioState, R
 from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
 from tradefx_bot.strategies.base import SignalAction
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
+from tradefx_bot.sync.reconciler import (
+    aggregate_closed_deals,
+    midnight_utc_window,
+    reconstruct_daily_start_balance,
+)
 from tradefx_bot.sync.supabase_bridge import SupabaseBridge
 
 logger = logging.getLogger("tradefx.worker")
@@ -54,6 +59,7 @@ class LiveBotWorker:
         self.owner_id = ""
         self.magic_number = settings.mt5_magic_number
         self.initial_balance = 0.0
+        self.daily_reset_tz = settings.daily_reset_tz
         self.safe_boot_paused = True
 
         self.high_water_mark = 0.0
@@ -62,6 +68,7 @@ class LiveBotWorker:
         self.daily_reset_date = ""
         self.last_processed_bars: dict[str, str] = {}
         self.used_zone_counts: dict[str, int] = {}
+        self._reconciled_closed_ids: set[int] = set()
 
         self.risk_config = RiskConfig(est_commission_per_lot=settings.est_commission_per_lot)
         self.risk_manager = RiskManager(self.risk_config, DSTSessionFilter())
@@ -174,6 +181,7 @@ class LiveBotWorker:
         self.owner_id = str(cloud_acc["owner_id"])
         self.magic_number = int(cloud_acc["magic_number"])
         self.initial_balance = float(cloud_acc["initial_balance"])
+        self.daily_reset_tz = str(cloud_acc.get("daily_reset_tz") or self.settings.daily_reset_tz)
         self.safe_boot_paused = bool(cloud_acc.get("safe_boot_paused", True))
         self.executor = MT5OrderExecutor(self.connector, magic_number=self.magic_number)
 
@@ -183,8 +191,9 @@ class LiveBotWorker:
             self.bot_state = "PAUSED"
             return False
 
-        # Reconcile or initialize account_runtime_state
-        today_str = datetime.now(UTC).strftime("%Y-%m-%d")
+        # Reconcile or initialize account_runtime_state with Midnight Downtime Recovery
+        utc_now = datetime.now(UTC)
+        today_str = utc_now.strftime("%Y-%m-%d")
         rt = self.bridge.fetch_runtime_state(self.account_id)
         if rt:
             self.high_water_mark = max(float(rt["high_water_mark"]), acc.equity)
@@ -195,8 +204,21 @@ class LiveBotWorker:
                 self.daily_start_equity = float(rt["daily_start_equity"])
             else:
                 self.daily_reset_date = today_str
-                self.daily_start_balance = acc.balance
-                self.daily_start_equity = acc.equity
+                mt5 = self.connector._get_mt5()
+                start_utc, end_utc = midnight_utc_window(utc_now, self.daily_reset_tz)
+                deals_today = list(
+                    mt5.history_deals_get(
+                        start_utc + timedelta(seconds=self.server_offset_seconds),
+                        end_utc + timedelta(seconds=self.server_offset_seconds),
+                    )
+                    or []
+                )
+                reconstructed = reconstruct_daily_start_balance(
+                    current_balance=acc.balance,
+                    deals_since_midnight=deals_today,
+                )
+                self.daily_start_balance = reconstructed
+                self.daily_start_equity = max(reconstructed, acc.equity)
         else:
             self.high_water_mark = max(self.initial_balance, acc.equity)
             self.daily_reset_date = today_str
@@ -204,6 +226,7 @@ class LiveBotWorker:
             self.daily_start_equity = acc.equity
 
         self._persist_runtime_state()
+        self.reconcile_closed_trades(lookback_days=7)
 
         # Decide initial operational state (honors circuit_breaker and safe_boot_paused)
         cfg = self.bridge.fetch_bot_config(self.account_id) or {}
@@ -299,6 +322,75 @@ class LiveBotWorker:
             )
         self.bridge.upsert_trades(rows)
 
+    def reconcile_closed_trades(self, *, lookback_days: int = 3) -> int:
+        """Syncs MT5 history deals (SL/TP/Manual/Panic closes) to Supabase trades table."""
+        mt5 = self.connector._get_mt5()
+        utc_now = datetime.now(UTC)
+        from_dt = utc_now - timedelta(days=lookback_days) + timedelta(
+            seconds=self.server_offset_seconds
+        )
+        to_dt = utc_now + timedelta(hours=1, seconds=self.server_offset_seconds)
+        deals = list(mt5.history_deals_get(from_dt, to_dt) or [])
+        if not deals:
+            return 0
+
+        broker_to_canonical = {r.broker_symbol: c for c, r in self.symbol_rules.items()}
+        reconciled = aggregate_closed_deals(
+            deals,
+            magic_number=self.magic_number,
+            broker_to_canonical=broker_to_canonical,
+            server_offset_seconds=self.server_offset_seconds,
+        )
+        new_closed = [t for t in reconciled if t.mt5_position_id not in self._reconciled_closed_ids]
+        if not new_closed:
+            return 0
+
+        rows: list[dict[str, Any]] = []
+        for t in new_closed:
+            rows.append(
+                {
+                    "account_id": self.account_id,
+                    "owner_id": self.owner_id,
+                    "mt5_position_id": t.mt5_position_id,
+                    "entry_deal_ticket": t.entry_deal_ticket,
+                    "magic_number": t.magic_number,
+                    "canonical_symbol": t.canonical_symbol,
+                    "broker_symbol": t.broker_symbol,
+                    "side": t.side,
+                    "requested_volume": t.filled_volume,
+                    "filled_volume": t.filled_volume,
+                    "open_price": t.open_price,
+                    "close_price": t.close_price,
+                    "commission": t.commission,
+                    "swap": t.swap,
+                    "net_profit": t.net_profit,
+                    "status": "CLOSED",
+                    "mt5_close_reason_code": t.mt5_close_reason_code,
+                    "close_reason": t.close_reason,
+                    "close_deals_json": t.close_deals_json,
+                    "strategy_code": self.strategy.code,
+                    "opened_at": t.opened_at,
+                    "closed_at": t.closed_at,
+                }
+            )
+            if t.swap != 0:
+                self.bridge.insert_alert_log(
+                    account_id=self.account_id,
+                    owner_id=self.owner_id,
+                    severity="WARN",
+                    category="SWAP_DETECTED",
+                    message=(
+                        f"Closed trade #{t.mt5_position_id} ({t.canonical_symbol}) had swap={t.swap}. "
+                        "Verify Swap-Free status or enable auto_close_before_swap."
+                    ),
+                    dedup_key=f"swap_{t.mt5_position_id}",
+                )
+
+        self.bridge.upsert_trades(rows)
+        for t in new_closed:
+            self._reconciled_closed_ids.add(t.mt5_position_id)
+        return len(new_closed)
+
     def push_heartbeat(self, *, force: bool = False) -> None:
         now_mono = time.monotonic()
         interval = 15.0 if self.bot_state == "RUNNING" else 30.0
@@ -368,8 +460,11 @@ class LiveBotWorker:
             elif ctype == "SYNC_NOW":
                 _, _, bot_positions = self._build_portfolio()
                 self.sync_open_positions_to_db(bot_positions)
+                closed_cnt = self.reconcile_closed_trades(lookback_days=7)
                 self.push_heartbeat(force=True)
-                self.bridge.complete_command(cmd_id, status="EXECUTED", result_message="Synced now")
+                self.bridge.complete_command(
+                    cmd_id, status="EXECUTED", result_message=f"Synced now (closed_synced={closed_cnt})"
+                )
             elif ctype == "RELOAD_CONFIG":
                 ok, msg = self.load_cloud_config()
                 self.bridge.complete_command(
@@ -568,6 +663,8 @@ class LiveBotWorker:
         while True:
             self.process_commands()
             self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
+            if self.reconcile_closed_trades(lookback_days=2) > 0:
+                self.push_heartbeat(force=True)
             self.evaluate_signals_once()
             self.push_heartbeat()
             if once:

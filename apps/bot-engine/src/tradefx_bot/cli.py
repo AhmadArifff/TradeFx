@@ -82,7 +82,11 @@ def cmd_fetch_data(settings: BotSettings, bars: int) -> int:
 
 
 def cmd_backtest(
-    settings: BotSettings, symbol: str, initial_balance: float, currency: str = "USD"
+    settings: BotSettings,
+    symbol: str,
+    initial_balance: float,
+    currency: str = "USD",
+    upload: bool = False,
 ) -> int:
     canonical = symbol.upper()
     rules = settings.default_symbol_rules()
@@ -102,9 +106,10 @@ def cmd_backtest(
     point = 0.001 if canonical == "XAUUSD" else 0.01
     contract_size = 100.0 if canonical == "XAUUSD" else 1.0
     leverage = 100 if canonical == "XAUUSD" else 20
+    params = SnRStrategyParams()
 
     bt = EventBacktester(
-        strategy=SnRMultiTFStrategy(SnRStrategyParams()),
+        strategy=SnRMultiTFStrategy(params),
         risk_config=RiskConfig(est_commission_per_lot=settings.est_commission_per_lot),
         symbol_rule=rules[canonical],
         point=point,
@@ -118,6 +123,9 @@ def cmd_backtest(
         currency=currency,
     )
     print(f"=== TradeFX Backtest Report ({res.canonical_symbol} | {res.strategy_code}) ===")
+    print(
+        f"Range   : {ltf_df['time'].iloc[0]} -> {ltf_df['time'].iloc[-1]} ({len(ltf_df)} M15 bars)"
+    )
     print(
         f"Balance : {res.initial_balance:,.2f} -> {res.final_balance:,.2f} {currency} "
         f"({res.net_return_pct:+.2f}%)"
@@ -138,6 +146,105 @@ def cmd_backtest(
                 f"  - [{bucket.priority_order}] {bucket.name} ({bucket.allocation_pct:.0f}%): "
                 f"{bucket.amount:,.2f} {b.currency} ({bucket.dalil_reference})"
             )
+
+    if upload:
+        if (
+            not settings.supabase_url
+            or not settings.supabase_service_role_key
+            or settings.supabase_service_role_key.startswith("CHANGE_ME")
+        ):
+            print("[WARN] Cannot upload: SUPABASE_SERVICE_ROLE_KEY not configured in .env")
+            return 1
+        bridge = SupabaseBridge(settings.supabase_url, settings.supabase_service_role_key)
+        try:
+            cloud_acc = bridge.find_account(
+                account_id=settings.tradefx_account_id,
+                mt5_login=settings.mt5_login,
+                mt5_server=settings.mt5_server,
+            )
+            if not cloud_acc:
+                print("[WARN] Cannot upload: no trading_accounts row found in Supabase yet.")
+                return 1
+            bridge.insert_backtest_run(
+                {
+                    "owner_id": cloud_acc["owner_id"],
+                    "strategy_code": res.strategy_code,
+                    "canonical_symbol": res.canonical_symbol,
+                    "htf_timeframe": params.htf_timeframe,
+                    "ltf_timeframe": params.ltf_timeframe,
+                    "start_date": str(pd.Timestamp(ltf_df["time"].iloc[0]).date()),
+                    "end_date": str(pd.Timestamp(ltf_df["time"].iloc[-1]).date()),
+                    "total_trades": res.total_trades,
+                    "win_rate_pct": res.win_rate_pct,
+                    "profit_factor": res.profit_factor,
+                    "max_dd_pct": res.max_drawdown_pct,
+                    "net_return_pct": res.net_return_pct,
+                    "params_snapshot": params.model_dump(),
+                    "notes": f"CLI upload ({len(ltf_df)} M15 bars, init={initial_balance} {currency})",
+                }
+            )
+            print("Uploaded backtest summary to Supabase backtest_runs (visible in Backtest Lab).")
+        finally:
+            bridge.close()
+    return 0
+
+
+def cmd_tune(settings: BotSettings, symbol: str, initial_balance: float) -> int:
+    """Walk-forward (70% In-Sample / 30% Out-of-Sample) SnR parameter audit."""
+    canonical = symbol.upper()
+    rules = settings.default_symbol_rules()
+    if canonical not in rules:
+        print(f"Unknown symbol '{canonical}'.")
+        return 1
+    htf_path = settings.data_dir / "ohlcv" / f"{canonical}_H1.parquet"
+    ltf_path = settings.data_dir / "ohlcv" / f"{canonical}_M15.parquet"
+    if not htf_path.exists() or not ltf_path.exists():
+        print("Missing parquet data. Run `tradefx fetch-data --bars 10000` first.")
+        return 1
+
+    htf_df = pd.read_parquet(htf_path)
+    ltf_df = pd.read_parquet(ltf_path)
+    split_idx = int(len(ltf_df) * 0.70)
+    ltf_is = ltf_df.iloc[:split_idx].reset_index(drop=True)
+    ltf_oos = ltf_df.iloc[max(0, split_idx - 80) :].reset_index(drop=True)
+
+    point = 0.001 if canonical == "XAUUSD" else 0.01
+    contract_size = 100.0 if canonical == "XAUUSD" else 1.0
+    leverage = 100 if canonical == "XAUUSD" else 20
+
+    candidates = [
+        ("Default(N3,T2,EMA50,RR2.0)", SnRStrategyParams(fractal_period=3, min_zone_touches=2, use_htf_ema_filter=True, min_rr_ratio=2.0)),
+        ("Relaxed(N2,T2,EMA50,RR2.0)", SnRStrategyParams(fractal_period=2, min_zone_touches=2, use_htf_ema_filter=True, min_rr_ratio=2.0)),
+        ("NoEMA(N3,T2,NoEMA,RR2.0)", SnRStrategyParams(fractal_period=3, min_zone_touches=2, use_htf_ema_filter=False, min_rr_ratio=2.0)),
+        ("Swing(N2,T2,NoEMA,RR2.5)", SnRStrategyParams(fractal_period=2, min_zone_touches=2, use_htf_ema_filter=False, min_rr_ratio=2.5)),
+        ("WiderZone(N3,T2,Pad0.4,RR2.0)", SnRStrategyParams(fractal_period=3, min_zone_touches=2, zone_padding_atr_mult=0.40, use_htf_ema_filter=True, min_rr_ratio=2.0)),
+        ("SingleTouch(N3,T1,EMA50,RR2.0)", SnRStrategyParams(fractal_period=3, min_zone_touches=1, zone_padding_atr_mult=0.35, use_htf_ema_filter=True, min_rr_ratio=2.0)),
+    ]
+
+    print(f"=== Walk-Forward SnR Audit ({canonical} | IS={len(ltf_is)} bars / OOS={len(ltf_oos)} bars) ===")
+    print(f"{'Preset':<30} | {'IS Trd':>6} {'IS WR%':>7} {'IS PF':>6} {'IS Ret%':>8} | {'OOS Trd':>7} {'OOS PF':>6} {'OOS Ret%':>8} {'OOS DD%':>7}")
+    print("-" * 105)
+    for label, p in candidates:
+        bt_is = EventBacktester(
+            strategy=SnRMultiTFStrategy(p),
+            risk_config=RiskConfig(est_commission_per_lot=settings.est_commission_per_lot),
+            symbol_rule=rules[canonical],
+            point=point,
+            contract_size=contract_size,
+            leverage=leverage,
+        ).run(htf_df=htf_df, ltf_df=ltf_is, initial_balance=initial_balance)
+        bt_oos = EventBacktester(
+            strategy=SnRMultiTFStrategy(p),
+            risk_config=RiskConfig(est_commission_per_lot=settings.est_commission_per_lot),
+            symbol_rule=rules[canonical],
+            point=point,
+            contract_size=contract_size,
+            leverage=leverage,
+        ).run(htf_df=htf_df, ltf_df=ltf_oos, initial_balance=initial_balance)
+        print(
+            f"{label:<30} | {bt_is.total_trades:>6} {bt_is.win_rate_pct:>6.1f}% {bt_is.profit_factor:>6.2f} {bt_is.net_return_pct:>+7.2f}% "
+            f"| {bt_oos.total_trades:>7} {bt_oos.profit_factor:>6.2f} {bt_oos.net_return_pct:>+7.2f}% {bt_oos.max_drawdown_pct:>6.2f}%"
+        )
     return 0
 
 
@@ -250,6 +357,11 @@ def main(argv: list[str] | None = None) -> int:
     p_bt.add_argument("--symbol", default="XAUUSD", help="Canonical symbol (XAUUSD or BTCUSD)")
     p_bt.add_argument("--balance", type=float, default=10_000.0)
     p_bt.add_argument("--currency", default="USD", help="Backtest simulation currency (default USD)")
+    p_bt.add_argument("--upload", action="store_true", help="Upload summary metrics to Supabase Backtest Lab")
+
+    p_tune = sub.add_parser("tune", help="Run 70/30 walk-forward In-Sample vs Out-of-Sample SnR audit")
+    p_tune.add_argument("--symbol", default="XAUUSD", help="Canonical symbol (XAUUSD or BTCUSD)")
+    p_tune.add_argument("--balance", type=float, default=10_000.0)
 
     p_smoke = sub.add_parser("demo-smoke-order", help="Open & immediately close 0.01 lot DEMO test")
     p_smoke.add_argument("--symbol", default="BTCUSD", help="Symbol to smoke-test (default BTCUSD)")
@@ -267,8 +379,14 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_fetch_data(settings, bars=args.bars)
     if args.command == "backtest":
         return cmd_backtest(
-            settings, symbol=args.symbol, initial_balance=args.balance, currency=args.currency
+            settings,
+            symbol=args.symbol,
+            initial_balance=args.balance,
+            currency=args.currency,
+            upload=args.upload,
         )
+    if args.command == "tune":
+        return cmd_tune(settings, symbol=args.symbol, initial_balance=args.balance)
     if args.command == "demo-smoke-order":
         return cmd_demo_smoke_order(settings, symbol=args.symbol)
     return 1
