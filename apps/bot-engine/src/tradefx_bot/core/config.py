@@ -6,6 +6,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
+from dotenv import dotenv_values
 from pydantic import BaseModel, Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -236,6 +237,21 @@ class BotSettings(BaseSettings):
     news_after_minutes: int = 30
 
     data_dir: Path = Path("data")
+
+    @model_validator(mode="after")
+    def fallback_root_env_secrets(self) -> BotSettings:
+        """If bot-engine/.env still has placeholder service_role, inherit from monorepo root .env."""
+        if not self.supabase_service_role_key or self.supabase_service_role_key.startswith("CHANGE_ME"):
+            root_env = Path(__file__).resolve().parents[4] / ".env"
+            if root_env.exists():
+                root_vals = dotenv_values(root_env)
+                root_key = str(root_vals.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+                if root_key and not root_key.startswith("CHANGE_ME"):
+                    self.supabase_service_role_key = root_key
+                root_url = str(root_vals.get("SUPABASE_URL") or "").strip()
+                if (not self.supabase_url) and root_url:
+                    self.supabase_url = root_url
+        return self
 
     def default_symbol_rules(self) -> dict[str, SymbolSessionRule]:
         return {
