@@ -7,7 +7,9 @@ import logging
 import os
 import sys
 import time
+from datetime import UTC, datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 from dotenv import load_dotenv
@@ -24,6 +26,7 @@ from tradefx_bot.core.lock import AccountProcessLock
 from tradefx_bot.mt5.connector import MT5Connector
 from tradefx_bot.mt5.order_executor import MT5OrderExecutor
 from tradefx_bot.notify.telegram_queue import AlertSeverity, TelegramAlertQueue
+from tradefx_bot.sessions.news_filter import HighImpactNewsFilter
 from tradefx_bot.strategies.factory import SUPPORTED_STRATEGIES, build_strategy
 from tradefx_bot.strategies.smc_strategy import SMCStrategy
 from tradefx_bot.strategies.snd_strategy import SnDStrategy
@@ -405,6 +408,33 @@ def cmd_demo_smoke_order(settings: BotSettings, symbol: str) -> int:
         conn.shutdown()
 
 
+def cmd_news(settings: BotSettings) -> int:
+    nf = HighImpactNewsFilter(
+        enabled=True,
+        before_minutes=settings.news_before_minutes,
+        after_minutes=settings.news_after_minutes,
+        cache_path=settings.data_dir / "news_cache.json",
+    )
+    nf.refresh_if_stale(force=True)
+    events = nf.high_impact_events()
+    wib = ZoneInfo("Asia/Jakarta")
+    now_utc = datetime.now(UTC)
+    print(
+        f"=== High-Impact USD News Calendar (Buffer -{settings.news_before_minutes}m / +{settings.news_after_minutes}m on XAUUSD) ==="
+    )
+    if not events:
+        print("No high-impact USD events returned for this week (or feed temporarily unavailable).")
+        return 0
+    for ev in events:
+        dt_wib = ev.event_time_utc.astimezone(wib).strftime("%Y-%m-%d %H:%M WIB")
+        dt_utc = ev.event_time_utc.strftime("%Y-%m-%d %H:%M UTC")
+        marker = " [UPCOMING]" if ev.event_time_utc >= now_utc else " [PAST]"
+        print(f"  - {dt_wib} ({dt_utc}) | {ev.country} {ev.impact} | {ev.title}{marker}")
+    dec = nf.evaluate(now_utc, "XAUUSD")
+    print(f"Current XAUUSD News Guard: {'BLOCKED (' + dec.reason + ')' if dec.blocked else 'CLEAR'}")
+    return 0
+
+
 def cmd_test_telegram(settings: BotSettings) -> int:
     q = TelegramAlertQueue(
         enabled=settings.telegram_enabled,
@@ -461,6 +491,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("preflight", help="Run MT5 Preflight checks (Hedging, Algo, Filling, Symbols)")
     sub.add_parser("db-migrate", help="Apply Supabase SQL migrations & seed, then verify RLS")
+    sub.add_parser("news", help="Inspect this week's High-Impact USD news calendar (CPI/NFP/FOMC)")
     sub.add_parser("test-telegram", help="Send a 1-way test alert via Telegram Bot API")
 
     p_run = sub.add_parser("run", help="Run Live Bot Daemon connected to MT5 & Supabase Command Bus")
@@ -500,6 +531,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_preflight(settings)
     if args.command == "db-migrate":
         return cmd_db_migrate()
+    if args.command == "news":
+        return cmd_news(settings)
     if args.command == "test-telegram":
         return cmd_test_telegram(settings)
     if args.command == "run":

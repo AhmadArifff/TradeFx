@@ -21,6 +21,7 @@ from tradefx_bot.mt5.connector import MT5Connector
 from tradefx_bot.mt5.order_executor import MT5OrderExecutor
 from tradefx_bot.notify.telegram_queue import AlertSeverity, TelegramAlertQueue
 from tradefx_bot.risk.risk_manager import CircuitBreakerLevel, PortfolioState, RiskManager
+from tradefx_bot.sessions.news_filter import HighImpactNewsFilter
 from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
 from tradefx_bot.strategies.factory import build_strategy
@@ -80,7 +81,15 @@ class LiveBotWorker:
         self._reconciled_closed_ids: set[int] = set()
 
         self.risk_config = RiskConfig(est_commission_per_lot=settings.est_commission_per_lot)
-        self.risk_manager = RiskManager(self.risk_config, DSTSessionFilter())
+        self.news_filter = HighImpactNewsFilter(
+            enabled=settings.news_filter_enabled,
+            before_minutes=settings.news_before_minutes,
+            after_minutes=settings.news_after_minutes,
+            cache_path=settings.data_dir / "news_cache.json",
+        )
+        self.risk_manager = RiskManager(
+            self.risk_config, DSTSessionFilter(), news_filter=self.news_filter
+        )
         self.strategy: BaseStrategy = SnRMultiTFStrategy(SnRStrategyParams())
         self.auto_be_rr: float | None = None
         self.symbol_rules: dict[str, SymbolSessionRule] = settings.default_symbol_rules()
@@ -165,7 +174,9 @@ class LiveBotWorker:
             return False, f"Invalid config rejected (keeping previous valid config): {exc}"
 
         self.risk_config = new_risk
-        self.risk_manager = RiskManager(new_risk, DSTSessionFilter())
+        self.risk_manager = RiskManager(
+            new_risk, DSTSessionFilter(), news_filter=self.news_filter
+        )
         self.strategy = new_strategy
         self.auto_be_rr = new_auto_be
         self.circuit_breaker_tripped = bool(cfg.get("circuit_breaker_tripped", False))
@@ -780,6 +791,7 @@ class LiveBotWorker:
                 persist_db=False,
             )
             while True:
+                self.news_filter.refresh_if_stale()
                 self.process_commands()
                 self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
                 if self.reconcile_closed_trades(lookback_days=2) > 0:

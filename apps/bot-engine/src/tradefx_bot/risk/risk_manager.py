@@ -16,6 +16,7 @@ from tradefx_bot.core.config import (
     SymbolSessionRule,
 )
 from tradefx_bot.mt5.connector import MT5_MARGIN_MODE_RETAIL_HEDGING, SymbolSpec
+from tradefx_bot.sessions.news_filter import HighImpactNewsFilter
 from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
 
 
@@ -91,9 +92,11 @@ class RiskManager:
         self,
         config: RiskConfig,
         session_filter: DSTSessionFilter | None = None,
+        news_filter: HighImpactNewsFilter | None = None,
     ) -> None:
         self.config = config
         self.session_filter = session_filter or DSTSessionFilter()
+        self.news_filter = news_filter
 
     def evaluate_drawdown(self, portfolio: PortfolioState) -> DrawdownMetrics:
         true_eq = portfolio.true_equity
@@ -179,10 +182,16 @@ class RiskManager:
         if not portfolio.algo_trading_allowed:
             return RiskDecision(False, "ALGO_TRADING_DISABLED", drawdown=dd)
 
-        # Gate 2: DST Session & Rollover Blackout Filter
+        # Gate 2: DST Session, Rollover Blackout & High-Impact USD News Filter
         sess = self.session_filter.evaluate(utc_now, symbol_rule)
         if not sess.allowed:
             return RiskDecision(False, sess.reason, session_tag=sess.session_tag, drawdown=dd)
+        if self.news_filter is not None:
+            news_dec = self.news_filter.evaluate(utc_now, symbol_rule.canonical_symbol)
+            if news_dec.blocked:
+                return RiskDecision(
+                    False, news_dec.reason, session_tag=sess.session_tag, drawdown=dd
+                )
 
         # Gate 3: Spread Guard
         if symbol_spec.spread_points > symbol_rule.max_spread_points:
