@@ -386,8 +386,10 @@ def cmd_demo_smoke_order(settings: BotSettings, symbol: str) -> int:
             return 1
         spec = report.symbols[canonical]
         executor = MT5OrderExecutor(conn, magic_number=settings.mt5_magic_number)
-        sl = round(spec.ask - 500 * spec.point, spec.digits)
-        tp = round(spec.ask + 1000 * spec.point, spec.digits)
+        # Anchor BUY SL strictly below BID and TP strictly above ASK with comfortable spread cushion
+        cushion_pts = max(spec.spread_points * 3, spec.trade_stops_level * 2, 1000)
+        sl = round(spec.bid - cushion_pts * spec.point, spec.digits)
+        tp = round(spec.ask + cushion_pts * 2 * spec.point, spec.digits)
         open_res = executor.open_market_order(
             broker_symbol=spec.broker_symbol,
             side="BUY",
