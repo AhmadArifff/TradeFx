@@ -221,7 +221,7 @@ class RiskManager:
                 False, "MAX_SYMBOL_POSITIONS_REACHED", session_tag=sess.session_tag, drawdown=dd
             )
 
-        # Stops level & Bid/Ask directional sanity check
+        # Stops level & Bid/Ask directional sanity check (prevents MT5 10016 Invalid stops)
         min_stop_dist = symbol_spec.trade_stops_level * symbol_spec.point
         sl_dist = (entry_price - stop_loss) if side.upper() == "BUY" else (stop_loss - entry_price)
         tp_dist = (
@@ -231,6 +231,17 @@ class RiskManager:
             return RiskDecision(
                 False, "INVALID_SL_TP_DIRECTION", session_tag=sess.session_tag, drawdown=dd
             )
+        # MT5 validates BUY SL/TP against current BID, and SELL SL/TP against current ASK
+        if side.upper() == "BUY":
+            if (symbol_spec.bid - stop_loss) <= min_stop_dist or (take_profit - symbol_spec.bid) <= min_stop_dist:
+                return RiskDecision(
+                    False, "BELOW_BROKER_STOPS_LEVEL", session_tag=sess.session_tag, drawdown=dd
+                )
+        else:
+            if (stop_loss - symbol_spec.ask) <= min_stop_dist or (symbol_spec.ask - take_profit) <= min_stop_dist:
+                return RiskDecision(
+                    False, "BELOW_BROKER_STOPS_LEVEL", session_tag=sess.session_tag, drawdown=dd
+                )
         if sl_dist < min_stop_dist or tp_dist < min_stop_dist:
             return RiskDecision(
                 False, "BELOW_BROKER_STOPS_LEVEL", session_tag=sess.session_tag, drawdown=dd

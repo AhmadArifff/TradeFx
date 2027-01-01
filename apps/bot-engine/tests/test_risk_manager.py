@@ -194,3 +194,61 @@ def test_risk_manager_allows_rounded_exact_two_to_one_rr() -> None:
     )
     assert res.approved is True
 
+
+def test_risk_manager_blocks_buy_sl_inside_spread_preventing_10016() -> None:
+    rm = RiskManager(RiskConfig(risk_per_trade_pct=0.5, min_rr_ratio=2.0))
+    wide_spec = SymbolSpec(
+        canonical_symbol="BTCUSD",
+        broker_symbol="BTCUSDm",
+        digits=2,
+        point=0.01,
+        spread_points=640,
+        bid=49272.43,
+        ask=49278.83,
+        volume_min=0.01,
+        volume_max=200.0,
+        volume_step=0.01,
+        trade_stops_level=0,
+        trade_freeze_level=0,
+        filling_mode=MT5_ORDER_FILLING_IOC,
+        filling_mode_name="IOC",
+        contract_size=1.0,
+        swap_mode=0,
+        swap_long=0.0,
+        swap_short=0.0,
+    )
+    btc_rule = SymbolSessionRule(
+        canonical_symbol="BTCUSD",
+        broker_symbol="BTCUSDm",
+        max_spread_points=1500,
+        max_deviation_points=500,
+        trade_24_7=True,
+        allow_weekend=True,
+    )
+    portfolio = PortfolioState(
+        balance=10000,
+        equity=10000,
+        free_margin=10000,
+        margin_used=0,
+        initial_balance=10000,
+        high_water_mark=10000,
+        daily_start_balance=10000,
+        daily_start_equity=10000,
+        margin_mode=MT5_MARGIN_MODE_RETAIL_HEDGING,
+    )
+    # SL = 49273.83 is below ASK (49278.83) but ABOVE BID (49272.43) -> would fail MT5 10016!
+    res = rm.evaluate_entry(
+        utc_now=_london_time(),
+        side="BUY",
+        entry_price=49278.83,
+        stop_loss=49273.83,
+        take_profit=49290.00,
+        symbol_spec=wide_spec,
+        symbol_rule=btc_rule,
+        portfolio=portfolio,
+        profit_calc=lambda s, sym, vol, o, c: (c - o) * vol,
+        margin_calc=lambda s, sym, vol, p: 25.0,
+    )
+    assert res.approved is False
+    assert res.reason == "BELOW_BROKER_STOPS_LEVEL"
+
