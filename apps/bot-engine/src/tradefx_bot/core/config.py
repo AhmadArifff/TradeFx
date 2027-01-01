@@ -231,6 +231,10 @@ class BotSettings(BaseSettings):
     telegram_bot_token: str = ""
     telegram_chat_id: str = ""
 
+    news_filter_enabled: bool = True
+    news_before_minutes: int = 30
+    news_after_minutes: int = 30
+
     data_dir: Path = Path("data")
 
     def default_symbol_rules(self) -> dict[str, SymbolSessionRule]:
