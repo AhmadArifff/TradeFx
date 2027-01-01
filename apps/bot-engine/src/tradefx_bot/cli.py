@@ -23,6 +23,7 @@ from tradefx_bot.core.config import (
 from tradefx_bot.core.lock import AccountProcessLock
 from tradefx_bot.mt5.connector import MT5Connector
 from tradefx_bot.mt5.order_executor import MT5OrderExecutor
+from tradefx_bot.notify.telegram_queue import AlertSeverity, TelegramAlertQueue
 from tradefx_bot.strategies.factory import SUPPORTED_STRATEGIES, build_strategy
 from tradefx_bot.strategies.smc_strategy import SMCStrategy
 from tradefx_bot.strategies.snd_strategy import SnDStrategy
@@ -404,6 +405,24 @@ def cmd_demo_smoke_order(settings: BotSettings, symbol: str) -> int:
         conn.shutdown()
 
 
+def cmd_test_telegram(settings: BotSettings) -> int:
+    q = TelegramAlertQueue(
+        enabled=settings.telegram_enabled,
+        bot_token=settings.telegram_bot_token,
+        chat_id=settings.telegram_chat_id,
+    )
+    try:
+        ok, msg = q.send_now(
+            AlertSeverity.INFO,
+            "SELF_TEST",
+            f"TradeFX Telegram alert bridge connected (env={settings.app_env}, login={settings.mt5_login}).",
+        )
+        print(f"Telegram test: {'PASS' if ok else 'FAIL'} ({msg})")
+        return 0 if ok else 1
+    finally:
+        q.stop()
+
+
 def cmd_run_worker(settings: BotSettings, *, once: bool) -> int:
     logging.basicConfig(
         level=getattr(logging, settings.log_level.upper(), logging.INFO),
@@ -442,6 +461,7 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("preflight", help="Run MT5 Preflight checks (Hedging, Algo, Filling, Symbols)")
     sub.add_parser("db-migrate", help="Apply Supabase SQL migrations & seed, then verify RLS")
+    sub.add_parser("test-telegram", help="Send a 1-way test alert via Telegram Bot API")
 
     p_run = sub.add_parser("run", help="Run Live Bot Daemon connected to MT5 & Supabase Command Bus")
     p_run.add_argument("--once", action="store_true", help="Execute 1 full heartbeat/command cycle and exit")
@@ -480,6 +500,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_preflight(settings)
     if args.command == "db-migrate":
         return cmd_db_migrate()
+    if args.command == "test-telegram":
+        return cmd_test_telegram(settings)
     if args.command == "run":
         return cmd_run_worker(settings, once=args.once)
     if args.command == "fetch-data":

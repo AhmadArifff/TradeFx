@@ -8,6 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import httpx
 from pydantic import ValidationError
 
 from tradefx_bot.core.config import (
@@ -18,6 +19,7 @@ from tradefx_bot.core.config import (
 )
 from tradefx_bot.mt5.connector import MT5Connector
 from tradefx_bot.mt5.order_executor import MT5OrderExecutor
+from tradefx_bot.notify.telegram_queue import AlertSeverity, TelegramAlertQueue
 from tradefx_bot.risk.risk_manager import CircuitBreakerLevel, PortfolioState, RiskManager
 from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
@@ -49,10 +51,16 @@ class LiveBotWorker:
         settings: BotSettings,
         connector: MT5Connector,
         bridge: SupabaseBridge,
+        notifier: TelegramAlertQueue | None = None,
     ) -> None:
         self.settings = settings
         self.connector = connector
         self.bridge = bridge
+        self.notifier = notifier or TelegramAlertQueue(
+            enabled=settings.telegram_enabled,
+            bot_token=settings.telegram_bot_token,
+            chat_id=settings.telegram_chat_id,
+        )
         self.instance_id = str(uuid.uuid4())
         self.bot_state = "BOOTING"
 
@@ -83,6 +91,36 @@ class LiveBotWorker:
         self._last_heartbeat_ts = 0.0
         self._last_snapshot_ts = 0.0
         self.executor = MT5OrderExecutor(connector, magic_number=self.magic_number)
+
+    def _emit_alert(
+        self,
+        *,
+        severity: AlertSeverity,
+        category: str,
+        message: str,
+        dedup_key: str | None = None,
+        cooldown_seconds: float | None = None,
+        persist_db: bool = True,
+    ) -> None:
+        self.notifier.enqueue(
+            severity=severity,
+            category=category,
+            message=message,
+            dedup_key=dedup_key,
+            cooldown_seconds=cooldown_seconds,
+        )
+        if persist_db and self.account_id and self.owner_id:
+            try:
+                self.bridge.insert_alert_log(
+                    account_id=self.account_id,
+                    owner_id=self.owner_id,
+                    severity=severity.name,
+                    category=category,
+                    message=message,
+                    dedup_key=dedup_key,
+                )
+            except (httpx.HTTPError, RuntimeError):
+                logger.warning("Failed to persist alert_log for %s", category)
 
     def _record_radar(self, symbol: str, decision: str, reason: str) -> None:
         self.eval_radar.append(
@@ -380,10 +418,8 @@ class LiveBotWorker:
                 }
             )
             if t.swap != 0:
-                self.bridge.insert_alert_log(
-                    account_id=self.account_id,
-                    owner_id=self.owner_id,
-                    severity="WARN",
+                self._emit_alert(
+                    severity=AlertSeverity.WARN,
                     category="SWAP_DETECTED",
                     message=(
                         f"Closed trade #{t.mt5_position_id} ({t.canonical_symbol}) had swap={t.swap}. "
@@ -391,6 +427,16 @@ class LiveBotWorker:
                     ),
                     dedup_key=f"swap_{t.mt5_position_id}",
                 )
+            self._emit_alert(
+                severity=AlertSeverity.INFO,
+                category="TRADE_CLOSED",
+                message=(
+                    f"{t.canonical_symbol} {t.side} {t.filled_volume} lot | "
+                    f"Net={t.net_profit:+.2f} | Reason={t.close_reason}"
+                ),
+                dedup_key=f"closed_{t.mt5_position_id}",
+                persist_db=False,
+            )
 
         self.bridge.upsert_trades(rows)
         for t in new_closed:
@@ -431,6 +477,14 @@ class LiveBotWorker:
             engine_version=self.settings.engine_version,
         )
         self._last_heartbeat_ts = now_mono
+        if not portfolio.algo_trading_allowed:
+            self._emit_alert(
+                severity=AlertSeverity.CRITICAL,
+                category="ALGO_DISABLED",
+                message="MT5 Algo Trading is OFF (would trigger retcode 10027). Enable it in MT5!",
+                dedup_key="algo_disabled_10027",
+                cooldown_seconds=900.0,
+            )
 
         if force or (now_mono - self._last_snapshot_ts) >= 900.0:
             self.bridge.insert_equity_snapshot(
@@ -503,6 +557,14 @@ class LiveBotWorker:
                         "failed": res.failed_positions,
                     },
                 )
+                self._emit_alert(
+                    severity=AlertSeverity.CRITICAL,
+                    category="PANIC_CLOSE",
+                    message=(
+                        f"{ctype} -> {res.status} | Closed={len(res.closed_positions)} "
+                        f"Failed={len(res.failed_positions)} | Bot forced PAUSED."
+                    ),
+                )
             elif ctype == "CLOSE_TICKET":
                 target_id = int(payload.get("mt5_position_id", 0))
                 mt5 = self.connector._get_mt5()
@@ -546,12 +608,12 @@ class LiveBotWorker:
                 circuit_breaker_tripped=True,
                 circuit_breaker_reason=reason,
             )
-            self.bridge.insert_alert_log(
-                account_id=self.account_id,
-                owner_id=self.owner_id,
-                severity="CRITICAL",
+            self._emit_alert(
+                severity=AlertSeverity.CRITICAL,
                 category="CIRCUIT_BREAKER",
                 message=reason,
+                dedup_key=f"cb_{dd.cb_level.value}",
+                cooldown_seconds=600.0,
             )
             self._record_radar("PORTFOLIO", "CB_TRIP", reason)
             self.push_heartbeat(force=True)
@@ -678,6 +740,15 @@ class LiveBotWorker:
                             self.used_zone_counts.get(sig.zone_id, 0) + 1
                         )
                     self._record_radar(canonical, sig.action.value, f"FILLED {decision.lot_size} lot")
+                    self._emit_alert(
+                        severity=AlertSeverity.INFO,
+                        category="TRADE_OPENED",
+                        message=(
+                            f"{canonical} {sig.action.value} {decision.lot_size} lot @ {exec_res.price} | "
+                            f"SL={sig.stop_loss} TP={sig.take_profit} | {sig.reason}"
+                        ),
+                        persist_db=False,
+                    )
                     _, _, fresh_pos = self._build_portfolio()
                     self.sync_open_positions_to_db(fresh_pos)
                 else:
@@ -687,21 +758,36 @@ class LiveBotWorker:
                 self._record_radar(canonical, "ERROR", str(exc)[:80])
 
     def run_forever(self, *, once: bool = False, poll_seconds: float = 5.0) -> None:
-        if not self.preflight_reconcile():
-            raise RuntimeError("Preflight reconciliation failed; check logs and Supabase account setup.")
-        logger.info(
-            "TradeFX Live Worker ONLINE | account=%s | state=%s | instance=%s",
-            self.account_id,
-            self.bot_state,
-            self.instance_id,
-        )
-        while True:
-            self.process_commands()
-            self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
-            if self.reconcile_closed_trades(lookback_days=2) > 0:
-                self.push_heartbeat(force=True)
-            self.evaluate_signals_once()
-            self.push_heartbeat()
-            if once:
-                break
-            time.sleep(poll_seconds)
+        self.notifier.start()
+        try:
+            if not self.preflight_reconcile():
+                raise RuntimeError(
+                    "Preflight reconciliation failed; check logs and Supabase account setup."
+                )
+            logger.info(
+                "TradeFX Live Worker ONLINE | account=%s | state=%s | instance=%s",
+                self.account_id,
+                self.bot_state,
+                self.instance_id,
+            )
+            self._emit_alert(
+                severity=AlertSeverity.INFO,
+                category="WORKER_ONLINE",
+                message=(
+                    f"TradeFX Worker ONLINE | state={self.bot_state} | "
+                    f"strategy={self.strategy.code} | auto_be={self.auto_be_rr}"
+                ),
+                persist_db=False,
+            )
+            while True:
+                self.process_commands()
+                self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
+                if self.reconcile_closed_trades(lookback_days=2) > 0:
+                    self.push_heartbeat(force=True)
+                self.evaluate_signals_once()
+                self.push_heartbeat()
+                if once:
+                    break
+                time.sleep(poll_seconds)
+        finally:
+            self.notifier.stop()
