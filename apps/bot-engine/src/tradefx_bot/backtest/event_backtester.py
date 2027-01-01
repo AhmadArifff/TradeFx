@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import numpy as np
 import pandas as pd
 
 from tradefx_bot.core.config import (
@@ -19,6 +20,7 @@ from tradefx_bot.mt5.connector import MT5_ORDER_FILLING_IOC, SymbolSpec
 from tradefx_bot.risk.risk_manager import PortfolioState, RiskManager
 from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
+from tradefx_bot.strategies.snr_multi_tf import compute_atr
 
 
 @dataclass(frozen=True)
@@ -71,6 +73,7 @@ class EventBacktester:
         volume_max: float = 100.0,
         volume_step: float = 0.01,
         slippage_points: int = 2,
+        auto_be_rr: float | None = None,
         profit_sharing_config: ProfitSharingConfig | None = None,
     ) -> None:
         self.strategy = strategy
@@ -84,6 +87,7 @@ class EventBacktester:
         self.volume_max = volume_max
         self.volume_step = volume_step
         self.slippage_points = slippage_points
+        self.auto_be_rr = auto_be_rr
         self.barakah_calc = BarakahProfitSharingCalculator(profit_sharing_config)
 
     def _sim_profit(
@@ -128,9 +132,22 @@ class EventBacktester:
 
         warmup = max(60, getattr(self.strategy, "params", None).htf_ema_period if hasattr(self.strategy, "params") else 60)
 
+        # Precompute NumPy int64 nanoseconds explicitly (safe across Pandas 2.x and 3.x)
+        ltf_times_ns = ltf["time"].dt.as_unit("ns").astype("int64").to_numpy(dtype=np.int64)
+        htf_times_ns = htf["time"].dt.as_unit("ns").astype("int64").to_numpy(dtype=np.int64)
+        ltf_lows = ltf["low"].to_numpy(dtype=float)
+        ltf_highs = ltf["high"].to_numpy(dtype=float)
+        ltf_closes = ltf["close"].to_numpy(dtype=float)
+        ltf_spreads = (
+            ltf["spread"].fillna(20).to_numpy(dtype=int)
+            if "spread" in ltf.columns
+            else np.full(len(ltf), 20, dtype=int)
+        )
+        ltf_atr_arr = compute_atr(ltf, 14).to_numpy(dtype=float)
+
         for idx in range(warmup, len(ltf)):
-            bar = ltf.iloc[idx]
-            bar_time = pd.Timestamp(bar["time"])
+            bar_ns = int(ltf_times_ns[idx])
+            bar_time = pd.Timestamp(bar_ns, tz="UTC")
             bar_day = bar_time.normalize()
             if current_day is None or bar_day > current_day:
                 current_day = bar_day
@@ -138,35 +155,48 @@ class EventBacktester:
                 daily_start_equity = balance
                 daily_cb_tripped = False
 
-            spread_pts = int(bar["spread"]) if "spread" in bar and pd.notna(bar["spread"]) else 20
+            spread_pts = int(ltf_spreads[idx])
             spread_px = spread_pts * self.point
             slip_px = self.slippage_points * self.point
 
             # 1) Manage existing open position on current bar (conservative: SL checked before TP)
             if open_pos is not None:
-                bar_low = float(bar["low"])
-                bar_high = float(bar["high"])
+                bar_low = float(ltf_lows[idx])
+                bar_high = float(ltf_highs[idx])
                 hit_reason = None
                 exit_price = 0.0
 
                 if open_pos["side"] == "BUY":
-                    # BUY exits on BID (OHLCV is BID)
                     if bar_low <= open_pos["sl"]:
-                        hit_reason = "SL_HIT"
+                        hit_reason = "BE_HIT" if open_pos.get("be_active") else "SL_HIT"
                         exit_price = open_pos["sl"] - slip_px
                     elif bar_high >= open_pos["tp"]:
                         hit_reason = "TP_HIT"
                         exit_price = open_pos["tp"]
+                    elif (
+                        self.auto_be_rr is not None
+                        and not open_pos.get("be_active")
+                        and bar_high >= open_pos["entry_price"] + open_pos["initial_risk"] * self.auto_be_rr
+                    ):
+                        # Conservative: move SL to BE for subsequent bars only (no intra-bar look-ahead)
+                        open_pos["sl"] = open_pos["entry_price"]
+                        open_pos["be_active"] = True
                 else:
-                    # SELL exits on ASK (BID + spread)
                     ask_high = bar_high + spread_px
                     ask_low = bar_low + spread_px
                     if ask_high >= open_pos["sl"]:
-                        hit_reason = "SL_HIT"
+                        hit_reason = "BE_HIT" if open_pos.get("be_active") else "SL_HIT"
                         exit_price = open_pos["sl"] + slip_px
                     elif ask_low <= open_pos["tp"]:
                         hit_reason = "TP_HIT"
                         exit_price = open_pos["tp"]
+                    elif (
+                        self.auto_be_rr is not None
+                        and not open_pos.get("be_active")
+                        and ask_low <= open_pos["entry_price"] - open_pos["initial_risk"] * self.auto_be_rr
+                    ):
+                        open_pos["sl"] = open_pos["entry_price"]
+                        open_pos["be_active"] = True
 
                 if hit_reason is not None:
                     gross = self._sim_profit(
@@ -207,32 +237,41 @@ class EventBacktester:
             if bars_since_last_sl is not None:
                 bars_since_last_sl += 1
 
-            # 2) If flat, evaluate closed-bar signal on ltf[:idx+1]
+            # 2) If flat, skip fast if spread exceeds cap or outside session before invoking strategy
             if open_pos is not None:
                 continue
-
-            cur_bid = float(bar["close"])
-            cur_ask = cur_bid + spread_px
-
-            # Slice strictly up to idx (zero look-ahead)
-            ltf_slice = ltf.iloc[max(0, idx - 120) : idx + 1]
-            htf_slice = htf[htf["time"] <= bar_time].tail(160)
-            if len(htf_slice) < 30:
+            if spread_pts > self.symbol_rule.max_spread_points:
                 continue
 
-            signal = self.strategy.evaluate(
-                canonical_symbol=self.symbol_rule.canonical_symbol,
-                htf_df=htf_slice,
-                ltf_df=ltf_slice,
-                current_bid=cur_bid,
-                current_ask=cur_ask,
-                used_zone_counts=used_zone_counts,
-                bars_since_last_sl=bars_since_last_sl,
-            )
+            cur_bid = float(ltf_closes[idx])
+            cur_ask = cur_bid + spread_px
+
+            htf_end = int(np.searchsorted(htf_times_ns, bar_ns, side="right"))
+            if htf_end < 30:
+                continue
+            htf_start = max(0, htf_end - 160)
+            htf_slice = htf.iloc[htf_start:htf_end]
+            ltf_slice = ltf.iloc[max(0, idx - 30) : idx + 1]
+
+            eval_kwargs: dict = {
+                "canonical_symbol": self.symbol_rule.canonical_symbol,
+                "htf_df": htf_slice,
+                "ltf_df": ltf_slice,
+                "current_bid": cur_bid,
+                "current_ask": cur_ask,
+                "used_zone_counts": used_zone_counts,
+                "bars_since_last_sl": bars_since_last_sl,
+            }
+            if hasattr(self.strategy, "supports_precomputed_atr") or hasattr(self.strategy, "_htf_cache_key"):
+                eval_kwargs["precomputed_ltf_atr"] = float(ltf_atr_arr[idx])
+
+            signal = self.strategy.evaluate(**eval_kwargs)
             if signal.action == SignalAction.HOLD:
                 continue
 
-            entry_px = (cur_ask + slip_px) if signal.action == SignalAction.BUY else (cur_bid - slip_px)
+            # Match live MT5: validate RR/stops/lot at quoted pre-slippage price, then simulate fill slippage
+            quoted_entry = cur_ask if signal.action == SignalAction.BUY else cur_bid
+            fill_entry = (cur_ask + slip_px) if signal.action == SignalAction.BUY else (cur_bid - slip_px)
             spec = SymbolSpec(
                 canonical_symbol=self.symbol_rule.canonical_symbol,
                 broker_symbol=self.symbol_rule.broker_symbol,
@@ -270,7 +309,7 @@ class EventBacktester:
             decision = self.risk_manager.evaluate_entry(
                 utc_now=bar_time.to_pydatetime(),
                 side=signal.action.value,
-                entry_price=entry_px,
+                entry_price=quoted_entry,
                 stop_loss=signal.stop_loss,
                 take_profit=signal.take_profit,
                 symbol_spec=spec,
@@ -287,9 +326,11 @@ class EventBacktester:
             open_pos = {
                 "side": signal.action.value,
                 "entry_time": bar_time,
-                "entry_price": round(entry_px, 5),
+                "entry_price": round(fill_entry, 5),
                 "sl": signal.stop_loss,
                 "tp": signal.take_profit,
+                "initial_risk": abs(fill_entry - signal.stop_loss),
+                "be_active": False,
                 "volume": decision.lot_size,
                 "session_tag": decision.session_tag,
                 "zone_id": signal.zone_id,

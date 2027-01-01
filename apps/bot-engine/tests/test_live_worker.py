@@ -95,3 +95,50 @@ def test_worker_handles_pause_start_and_hard_cb_liquidation() -> None:
     worker.process_commands()
     assert worker.circuit_breaker_tripped is False
     assert worker.bot_state == "PAUSED"
+
+
+def test_worker_loads_smc_strategy_and_triggers_live_auto_breakeven() -> None:
+    open_buy = SimpleNamespace(
+        ticket=808,
+        symbol="BTCUSDm",
+        type=0,
+        volume=0.01,
+        magic=8801,
+        price_open=49000.0,
+        sl=48800.0,  # initial risk = 200
+        tp=49500.0,
+        swap=0.0,
+        profit=25.0,
+        time=1766690000,
+    )
+    worker, bridge = _make_worker(equity=10_025.0, positions=[open_buy])
+    # Mock tick.bid = 49250.0 -> favorable = +250 >= 1.0 * 200 -> triggers Auto-BE to 49000.0!
+    bridge.fetch_bot_config.return_value = {
+        "strategy_code": "SMC_V1",
+        "strategy_params": {"require_bos": False, "use_htf_ema_filter": True, "auto_be_rr": 1.0},
+        "sizing_mode": "RISK_PERCENT",
+        "risk_per_trade_pct": 0.5,
+        "fixed_lot_size": 0.01,
+        "daily_dd_soft_pause_pct": 2.2,
+        "daily_dd_hard_close_pct": 2.7,
+        "max_daily_loss_pct": 3.0,
+        "max_overall_dd_pct": 8.0,
+        "auto_close_on_daily_cb": True,
+        "auto_close_on_overall_cb": True,
+        "max_open_positions": 2,
+        "max_positions_per_symbol": 1,
+        "min_rr_ratio": 2.0,
+        "max_margin_usage_pct": 50.0,
+        "min_margin_level_pct": 300.0,
+        "config_version": 2,
+    }
+    bridge.fetch_symbol_rules.return_value = []
+
+    ok, _ = worker.load_cloud_config()
+    assert ok is True
+    assert worker.strategy.code == "SMC_V1"
+    assert worker.auto_be_rr == 1.0
+
+    worker.check_circuit_breaker_and_swap_guard(datetime(2026, 12, 25, 10, 0, tzinfo=UTC))
+    assert any(ev["decision"] == "AUTO_BE" for ev in worker.eval_radar)
+

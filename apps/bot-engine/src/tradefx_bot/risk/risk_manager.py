@@ -226,7 +226,8 @@ class RiskManager:
             return RiskDecision(
                 False, "BELOW_BROKER_STOPS_LEVEL", session_tag=sess.session_tag, drawdown=dd
             )
-        if (tp_dist / sl_dist) < self.config.min_rr_ratio:
+        # Tiny floating-point rounding tolerance (0.005) prevents rejecting exact 1:2.0 rounded signals
+        if (tp_dist / sl_dist) + 0.005 < self.config.min_rr_ratio:
             return RiskDecision(
                 False,
                 f"RR_BELOW_MIN:{tp_dist / sl_dist:.2f}<{self.config.min_rr_ratio:.2f}",

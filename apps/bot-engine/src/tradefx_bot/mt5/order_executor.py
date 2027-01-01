@@ -221,3 +221,63 @@ class MT5OrderExecutor:
         else:
             status = "FAILED"
         return BatchCloseResult(status=status, closed_positions=closed, failed_positions=failed)
+
+    def modify_position_sltp(
+        self,
+        position: Any,
+        *,
+        new_sl: float,
+        new_tp: float | None = None,
+    ) -> OrderExecutionResult:
+        """Modifies SL/TP of an open MT5 position (e.g. Auto-Breakeven) respecting stops/freeze levels."""
+        mt5 = self.connector._get_mt5()
+        broker_symbol = str(position.symbol)
+        info = mt5.symbol_info(broker_symbol)
+        tick = mt5.symbol_info_tick(broker_symbol)
+        if info is None or tick is None:
+            return OrderExecutionResult(
+                False, -1, RetcodeCategory.FATAL_REJECT, f"Symbol/tick {broker_symbol} unavailable"
+            )
+
+        digits = int(getattr(info, "digits", 2))
+        point = float(getattr(info, "point", 0.01))
+        min_dist = max(
+            int(getattr(info, "trade_stops_level", 0)),
+            int(getattr(info, "trade_freeze_level", 0)),
+        ) * point
+        is_buy = int(position.type) == mt5.POSITION_TYPE_BUY
+        cur_price = float(tick.bid) if is_buy else float(tick.ask)
+        rounded_sl = round(float(new_sl), digits)
+        target_tp = round(float(new_tp if new_tp is not None else position.tp), digits)
+
+        if is_buy and (cur_price - rounded_sl) < min_dist:
+            return OrderExecutionResult(
+                False, -1, RetcodeCategory.FATAL_REJECT, "SL too close to bid (stops/freeze level)"
+            )
+        if not is_buy and (rounded_sl - cur_price) < min_dist:
+            return OrderExecutionResult(
+                False, -1, RetcodeCategory.FATAL_REJECT, "SL too close to ask (stops/freeze level)"
+            )
+
+        request = {
+            "action": getattr(mt5, "TRADE_ACTION_SLTP", 6),
+            "symbol": broker_symbol,
+            "position": int(position.ticket),
+            "sl": rounded_sl,
+            "tp": target_tp,
+            "magic": int(self.magic_number),
+        }
+        res = mt5.order_send(request)
+        if res is None:
+            return OrderExecutionResult(
+                False, -1, RetcodeCategory.FATAL_REJECT, f"modify order_send None: {mt5.last_error()}"
+            )
+        rc = classify_retcode(int(res.retcode))
+        return OrderExecutionResult(
+            ok=rc.category in (RetcodeCategory.SUCCESS, RetcodeCategory.PARTIAL_SUCCESS),
+            retcode=rc.code,
+            category=rc.category,
+            message=rc.name,
+            position_id=int(position.ticket),
+            price=rounded_sl,
+        )

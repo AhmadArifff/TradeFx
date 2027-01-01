@@ -164,3 +164,33 @@ def test_eight_gates_approve_valid_entry_and_block_margin_and_netting() -> None:
     )
     assert res_net.approved is False
     assert res_net.reason == "NETTING_MODE_BLOCKED"
+
+
+def test_risk_manager_allows_rounded_exact_two_to_one_rr() -> None:
+    rm = RiskManager(RiskConfig(risk_per_trade_pct=0.5, min_rr_ratio=2.0))
+    portfolio = PortfolioState(
+        balance=10000,
+        equity=10000,
+        free_margin=10000,
+        margin_used=0,
+        initial_balance=10000,
+        high_water_mark=10000,
+        daily_start_balance=10000,
+        daily_start_equity=10000,
+        margin_mode=MT5_MARGIN_MODE_RETAIL_HEDGING,
+    )
+    # Simulated rounding leaves ratio at 1.9994 (should NOT falsely reject exact 1:2.0 setup)
+    res = rm.evaluate_entry(
+        utc_now=_london_time(),
+        side="BUY",
+        entry_price=2650.000,
+        stop_loss=2640.000,
+        take_profit=2669.994,
+        symbol_spec=_spec(),
+        symbol_rule=_rule(),
+        portfolio=portfolio,
+        profit_calc=lambda s, sym, vol, o, c: (c - o) * vol * 100.0,
+        margin_calc=lambda s, sym, vol, p: vol * 100.0 * p / 100.0,
+    )
+    assert res.approved is True
+

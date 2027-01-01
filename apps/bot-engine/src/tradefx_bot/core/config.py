@@ -96,6 +96,42 @@ class SnRStrategyParams(BaseModel):
     min_rr_ratio: float = Field(default=2.0, ge=1.0, le=10.0)
 
 
+class SnDStrategyParams(BaseModel):
+    htf_timeframe: Literal["H1", "H4"] = "H1"
+    ltf_timeframe: Literal["M15", "M30"] = "M15"
+    base_body_max_atr_mult: float = Field(default=0.70, gt=0.1, le=2.0)
+    impulse_body_atr_mult: float = Field(default=1.20, gt=0.3, le=5.0)
+    max_zone_age_htf_bars: int = Field(default=80, ge=10, le=300)
+    sl_buffer_atr_mult: float = Field(default=1.00, gt=0.1, le=4.0)
+    min_sl_atr_mult: float = Field(default=1.00, ge=0.2, le=5.0)
+    min_candle_atr_mult: float = Field(default=0.20, ge=0.05, le=2.0)
+    require_pattern: bool = True
+    use_htf_ema_filter: bool = True
+    htf_ema_period: int = Field(default=50, ge=10, le=200)
+    max_trades_per_zone: int = Field(default=1, ge=1, le=5)
+    cooldown_bars_after_sl: int = Field(default=4, ge=0, le=50)
+    min_rr_ratio: float = Field(default=2.0, ge=1.0, le=10.0)
+
+
+class SMCStrategyParams(BaseModel):
+    htf_timeframe: Literal["H1", "H4"] = "H1"
+    ltf_timeframe: Literal["M15", "M30"] = "M15"
+    fractal_period: int = Field(default=3, ge=2, le=10)
+    fvg_min_gap_atr_mult: float = Field(default=0.25, gt=0.05, le=2.0)
+    max_fvg_age_htf_bars: int = Field(default=60, ge=10, le=300)
+    require_bos: bool = True
+    require_sweep: bool = False
+    sweep_lookback_ltf: int = Field(default=12, ge=3, le=60)
+    sl_buffer_atr_mult: float = Field(default=1.00, gt=0.1, le=4.0)
+    min_sl_atr_mult: float = Field(default=1.00, ge=0.2, le=5.0)
+    min_candle_atr_mult: float = Field(default=0.20, ge=0.05, le=2.0)
+    use_htf_ema_filter: bool = False
+    htf_ema_period: int = Field(default=50, ge=10, le=200)
+    max_trades_per_zone: int = Field(default=1, ge=1, le=5)
+    cooldown_bars_after_sl: int = Field(default=4, ge=0, le=50)
+    min_rr_ratio: float = Field(default=2.0, ge=1.0, le=10.0)
+
+
 class CharityBucket(BaseModel):
     code: str
     name: str

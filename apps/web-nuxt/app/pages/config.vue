@@ -11,8 +11,19 @@ const {
   showToast,
 } = useTradefxData()
 
+interface StrategyCatalogItem {
+  code: string
+  name: string
+  description: string
+  default_params: Record<string, unknown>
+  is_enabled: boolean
+}
+
 const saving = ref(false)
+const strategies = ref<StrategyCatalogItem[]>([])
 const form = reactive({
+  strategy_code: 'SMC_V1',
+  auto_be_rr: 1.0,
   sizing_mode: 'RISK_PERCENT' as 'RISK_PERCENT' | 'FIXED_LOT',
   risk_per_trade_pct: 0.5,
   fixed_lot_size: 0.01,
@@ -27,10 +38,21 @@ const form = reactive({
   min_margin_level_pct: 300.0,
 })
 
+onMounted(async () => {
+  const { data } = await client
+    .from('strategy_catalog')
+    .select('code, name, description, default_params, is_enabled')
+    .eq('is_enabled', true)
+    .order('code')
+  strategies.value = (data as StrategyCatalogItem[]) || []
+})
+
 watch(
   botConfig,
   (cfg) => {
     if (!cfg) return
+    form.strategy_code = cfg.strategy_code
+    form.auto_be_rr = Number((cfg.strategy_params as Record<string, unknown>)?.auto_be_rr ?? 0)
     form.sizing_mode = cfg.sizing_mode
     form.risk_per_trade_pct = Number(cfg.risk_per_trade_pct)
     form.fixed_lot_size = Number(cfg.fixed_lot_size)
@@ -51,9 +73,21 @@ async function saveRiskConfig() {
   if (!botConfig.value || !activeAccount.value) return
   saving.value = true
   try {
+    const selectedCatalog = strategies.value.find((s) => s.code === form.strategy_code)
+    const baseParams =
+      form.strategy_code !== botConfig.value.strategy_code && selectedCatalog
+        ? { ...selectedCatalog.default_params }
+        : { ...(botConfig.value.strategy_params || {}) }
+    if (form.auto_be_rr > 0) {
+      baseParams.auto_be_rr = form.auto_be_rr
+    } else {
+      delete baseParams.auto_be_rr
+    }
+
+    const { auto_be_rr: _ignore, ...riskFields } = form
     const { error } = await client
       .from('bot_configs')
-      .update({ ...form })
+      .update({ ...riskFields, strategy_params: baseParams })
       .eq('id', botConfig.value.id)
     if (error) {
       showToast('err', `Validasi DB menolak config: ${error.message}`)
@@ -61,7 +95,7 @@ async function saveRiskConfig() {
     }
     await sendCommand('RELOAD_CONFIG', {}, 120)
     await loadAccountDashboard()
-    showToast('ok', 'Konfigurasi 8-Gate Risk disimpan & perintah RELOAD_CONFIG dikirim.')
+    showToast('ok', 'Strategi & 8-Gate Risk disimpan + perintah RELOAD_CONFIG dikirim.')
   } finally {
     saving.value = false
   }
@@ -93,6 +127,18 @@ async function saveSymbolRule(ruleId: string, patch: Record<string, unknown>) {
       <h2 class="tfx-heading text-sm font-bold">8-Gate Prop-Firm Friendly Risk Guard</h2>
 
       <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+        <div class="sm:col-span-2">
+          <label class="block text-muted mb-1">Strategi Aktif (Dinamis dari strategy_catalog)</label>
+          <select v-model="form.strategy_code" class="tfx-input w-full px-3 py-2">
+            <option v-for="s in strategies" :key="s.code" :value="s.code">
+              {{ s.code }} - {{ s.name }}
+            </option>
+          </select>
+        </div>
+        <div>
+          <label class="block text-muted mb-1">Auto-Breakeven Trigger (R, 0 = Off)</label>
+          <input v-model.number="form.auto_be_rr" type="number" step="0.25" min="0" max="3" class="tfx-input w-full px-3 py-2 tfx-num" />
+        </div>
         <div>
           <label class="block text-muted mb-1">Sizing Mode</label>
           <select v-model="form.sizing_mode" class="tfx-input w-full px-3 py-2">

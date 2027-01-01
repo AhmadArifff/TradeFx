@@ -37,9 +37,21 @@ uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -e ".[dev]"
 
 .venv\Scripts\tradefx.exe preflight
-.venv\Scripts\tradefx.exe fetch-data --bars 2500
-.venv\Scripts\tradefx.exe backtest --symbol XAUUSD --balance 10000
+.venv\Scripts\tradefx.exe fetch-data --bars 10000
+.venv\Scripts\tradefx.exe compare --symbol BTCUSD --balance 10000
+.venv\Scripts\tradefx.exe backtest --strategy SMC_V1 --symbol BTCUSD --auto-be 1.0 --balance 10000
+.venv\Scripts\tradefx.exe test-telegram
 .venv\Scripts\tradefx.exe run
+```
+
+### 1B. Menjalankan 24/7 Forward Test (Windows Watchdog + Task Scheduler, Rp 0)
+```powershell
+cd apps/bot-engine
+# Uji self-check watchdog
+powershell -ExecutionPolicy Bypass -File .\scripts\run_watchdog.ps1 -CheckOnly
+
+# Daftarkan auto-start otomatis saat Windows logon
+powershell -ExecutionPolicy Bypass -File .\scripts\install_task_scheduler.ps1
 ```
 
 ### 2. Web Dashboard Nuxt 3 (`apps/web-nuxt`)
