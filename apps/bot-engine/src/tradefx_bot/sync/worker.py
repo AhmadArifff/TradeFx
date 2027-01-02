@@ -988,6 +988,20 @@ class LiveBotWorker:
                     self.push_heartbeat()
                 except httpx.HTTPError as exc:
                     logger.warning("Transient Supabase network error in main loop (retrying): %s", exc)
+                except RuntimeError as exc:
+                    logger.warning("MT5 IPC error detected (%s); attempting auto-reconnect...", exc)
+                    self.bot_state = "ERROR_RECONNECT"
+                    try:
+                        self.connector.shutdown()
+                    except RuntimeError:
+                        pass
+                    time.sleep(5.0)
+                    try:
+                        self.connector.connect()
+                        if self.preflight_reconcile():
+                            logger.info("MT5 IPC reconnected and reconciled cleanly.")
+                    except RuntimeError as rec_exc:
+                        logger.warning("MT5 still unreachable (%s); will retry on next cycle.", rec_exc)
                 if once:
                     break
                 time.sleep(poll_seconds)
