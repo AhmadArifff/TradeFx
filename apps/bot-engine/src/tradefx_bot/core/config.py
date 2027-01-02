@@ -64,6 +64,7 @@ class RiskConfig(BaseModel):
     auto_close_on_overall_cb: bool = True
     max_open_positions: int = Field(default=2, ge=1, le=20)
     max_positions_per_symbol: int = Field(default=1, ge=1)
+    max_total_open_risk_pct: float = Field(default=6.0, gt=0.0, le=20.0)
     min_rr_ratio: float = Field(default=2.00, ge=1.0, le=10.0)
     max_margin_usage_pct: float = Field(default=50.0, ge=5.0, le=90.0)
     min_margin_level_pct: float = Field(default=300.0, ge=150.0)

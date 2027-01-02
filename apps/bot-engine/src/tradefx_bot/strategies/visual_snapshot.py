@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
@@ -11,6 +12,7 @@ import pandas as pd
 
 from tradefx_bot.risk.entry_scorer import estimate_plan_sizing, score_entry_setup
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
+from tradefx_bot.strategies.path_forecaster import build_structural_path_forecast
 from tradefx_bot.strategies.smc_strategy import SMCStrategy
 from tradefx_bot.strategies.snd_strategy import SnDStrategy
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
@@ -124,6 +126,7 @@ def build_market_analysis_snapshot(
     volume_step: float = 0.01,
     volume_max: float = 100.0,
     profit_calc: Callable[[str, str, float, float, float], float] | None = None,
+    data_dir: Path | None = None,
     max_candles: int = 120,
     max_zones_per_side: int = 4,
 ) -> dict[str, Any]:
@@ -426,6 +429,20 @@ def build_market_analysis_snapshot(
             **assessment.to_dict(),
         }
 
+    # 6. Build Probabilistic Structural Path Forecast + Historical Pattern Matching (%)
+    forecast = build_structural_path_forecast(
+        canonical_symbol=canonical_symbol,
+        timeframe=timeframe,
+        display_df=display_df,
+        current_mid=current_mid,
+        digits=digits,
+        htf_bias=htf_bias,
+        entry_plan=entry_plan,
+        nearest_bull_zone=nearest_bull,
+        nearest_bear_zone=nearest_bear,
+        data_dir=data_dir,
+    )
+
     return {
         "account_id": account_id,
         "owner_id": owner_id,
@@ -466,6 +483,7 @@ def build_market_analysis_snapshot(
             "active_zones_total": len(raw_zones),
             "displayed_zones_count": len(selected_zones),
             "entry_plan": entry_plan,
+            "forecast": forecast,
         },
         "updated_at": datetime.now(UTC).isoformat(),
     }

@@ -155,6 +155,13 @@ class LiveBotWorker:
         if not cfg:
             return False, "No bot_configs row found in Supabase"
         try:
+            params_raw = dict(cfg.get("strategy_params") or {})
+            raw_open_cap = params_raw.get("max_total_open_risk_pct")
+            max_open_risk_pct = (
+                float(raw_open_cap)
+                if raw_open_cap is not None and float(raw_open_cap) > 0
+                else float(cfg["max_daily_loss_pct"])
+            )
             new_risk = RiskConfig(
                 sizing_mode=cfg["sizing_mode"],
                 risk_per_trade_pct=float(cfg["risk_per_trade_pct"]),
@@ -167,12 +174,12 @@ class LiveBotWorker:
                 auto_close_on_overall_cb=bool(cfg["auto_close_on_overall_cb"]),
                 max_open_positions=int(cfg["max_open_positions"]),
                 max_positions_per_symbol=int(cfg["max_positions_per_symbol"]),
+                max_total_open_risk_pct=max_open_risk_pct,
                 min_rr_ratio=float(cfg["min_rr_ratio"]),
                 max_margin_usage_pct=float(cfg["max_margin_usage_pct"]),
                 min_margin_level_pct=float(cfg["min_margin_level_pct"]),
                 est_commission_per_lot=float(cfg.get("est_commission_per_lot", 0.0)),
             )
-            params_raw = dict(cfg.get("strategy_params") or {})
             strategy_code = str(cfg.get("strategy_code") or "SNR_MULTI_TF_V1")
             raw_be = params_raw.get("auto_be_rr")
             new_auto_be = float(raw_be) if raw_be is not None and float(raw_be) > 0 else None
@@ -330,6 +337,19 @@ class LiveBotWorker:
             float(getattr(p, "volume", 0.0)) * self.risk_config.est_commission_per_lot
             for p in positions
         )
+        open_risk_total = 0.0
+        for p in bot_positions:
+            p_sl = float(getattr(p, "sl", 0.0))
+            if p_sl > 0:
+                try:
+                    p_side = "BUY" if int(p.type) == 0 else "SELL"
+                    loss_if_sl = self.connector.calc_profit(
+                        p_side, str(p.symbol), float(p.volume), float(p.price_open), p_sl
+                    )
+                    if isinstance(loss_if_sl, (int, float)) and loss_if_sl < 0:
+                        open_risk_total += abs(float(loss_if_sl))
+                except (RuntimeError, ValueError, TypeError):
+                    pass
 
         self.high_water_mark = max(self.high_water_mark, acc.equity)
         portfolio = PortfolioState(
@@ -345,6 +365,7 @@ class LiveBotWorker:
             estimated_open_exit_commission=est_exit_comm,
             open_positions_total=len(bot_positions),
             open_positions_for_symbol=0,
+            open_positions_risk_amount=round(open_risk_total, 2),
             is_running=self.bot_state == "RUNNING",
             circuit_breaker_tripped=self.circuit_breaker_tripped,
             algo_trading_allowed=acc.algo_trading_allowed,
@@ -768,6 +789,7 @@ class LiveBotWorker:
                         volume_step=spec.volume_step,
                         volume_max=spec.volume_max,
                         profit_calc=self.connector.calc_profit,
+                        data_dir=self.settings.data_dir,
                     )
                     snapshots.append(snap)
             except (RuntimeError, ValueError, KeyError, httpx.HTTPError) as exc:
