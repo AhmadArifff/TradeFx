@@ -3,12 +3,14 @@ import {
   Activity,
   AlertTriangle,
   CheckCircle2,
+  Clock,
   Compass,
   Crosshair,
   Layers,
   RefreshCw,
   ShieldAlert,
   SlidersHorizontal,
+  Sparkles,
   TrendingDown,
   TrendingUp,
 } from 'lucide-vue-next'
@@ -29,6 +31,7 @@ const selectedTimeframe = ref<'M15' | 'H1'>('M15')
 const showZones = ref(true)
 const showEma = ref(true)
 const showEntryPlan = ref(true)
+const showForecast = ref(true)
 const showOrders = ref(true)
 const highlightedZoneId = ref<string | null>(null)
 const syncing = ref(false)
@@ -61,6 +64,20 @@ watch(selectedSymbol, () => {
 
 const summary = computed(() => currentSnapshot.value?.analysis_summary_json || null)
 const entryPlan = computed(() => summary.value?.entry_plan || null)
+const forecast = computed(() => summary.value?.forecast || null)
+
+function formatCheckpointTime(unixSec: number): string {
+  try {
+    return new Intl.DateTimeFormat('id-ID', {
+      timeZone: displayTimezone.value || 'Asia/Jakarta',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date(unixSec * 1000))
+  } catch {
+    return '-'
+  }
+}
 
 const riskBadgeClass = computed(() => {
   const g = entryPlan.value?.grade
@@ -236,6 +253,10 @@ async function triggerSyncChart() {
               <span>Plan Entry</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input v-model="showForecast" type="checkbox" />
+              <span>Forecast Path</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input v-model="showOrders" type="checkbox" />
               <span>Open SL/TP ({{ symbolOpenTrades.length }})</span>
             </label>
@@ -252,11 +273,13 @@ async function triggerSyncChart() {
             :ema-period="summary?.ema_period ?? 50"
             :open-trades="symbolOpenTrades"
             :entry-plan="entryPlan"
+            :forecast="forecast"
             :price-digits="currentSnapshot.price_digits"
             :point-size="Number(currentSnapshot.point_size)"
             :show-zones="showZones"
             :show-ema="showEma"
             :show-entry-plan="showEntryPlan"
+            :show-forecast="showForecast"
             :show-orders="showOrders"
             :highlighted-zone-id="highlightedZoneId"
             :display-timezone="displayTimezone"
@@ -282,6 +305,10 @@ async function triggerSyncChart() {
             <span class="inline-flex items-center gap-1.5">
               <span class="w-3 h-0.5 bg-accent inline-block" />
               <span>EMA {{ summary?.ema_period ?? 50 }} &amp; Entry</span>
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="w-3 h-0.5 bg-purple-500 inline-block" />
+              <span>Proyeksi Jalur &amp; Target Zona</span>
             </span>
           </div>
           <span class="tfx-num">Update: {{ formatUpdatedAt(currentSnapshot.updated_at) }} WIB</span>
@@ -442,6 +469,67 @@ async function triggerSyncChart() {
               </span>
             </div>
           </div>
+        </section>
+
+        <!-- Probabilistic Path Forecast & Time Checkpoints Card -->
+        <section v-if="forecast" class="tfx-card p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="tfx-heading text-xs sm:text-sm font-bold flex items-center gap-1.5">
+              <Sparkles class="w-4 h-4 text-purple-400 shrink-0" />
+              <span>Proyeksi Pola &amp; Waktu</span>
+            </h2>
+            <span class="px-2 py-0.5 rounded-badge border border-purple-500/60 bg-purple-500/15 text-purple-300 text-[11px] font-bold tfx-num whitespace-nowrap">
+              {{ forecast.primary_side }} {{ forecast.primary_probability_pct }}%
+            </span>
+          </div>
+
+          <!-- Primary vs Alternative Probability Bar -->
+          <div class="space-y-1 text-[11px] tfx-num">
+            <div class="flex justify-between">
+              <span class="font-semibold text-primary">
+                Skenario Utama ({{ forecast.primary_side }}): <strong>{{ forecast.primary_probability_pct }}%</strong>
+              </span>
+              <span class="text-muted">Alternatif BO: {{ forecast.alt_probability_pct }}%</span>
+            </div>
+            <div class="h-2 rounded-badge bg-elevated overflow-hidden flex border border-subtle">
+              <div
+                class="h-full bg-purple-500"
+                :style="{ width: `${forecast.primary_probability_pct}%` }"
+              />
+            </div>
+            <div class="flex justify-between text-[10px] text-muted">
+              <span>KNN: {{ forecast.pattern_sample_count }} pola historis Exness</span>
+              <span>Kemiripan: {{ forecast.pattern_similarity_pct }}%</span>
+            </div>
+          </div>
+
+          <!-- Estimated WIB Time Checkpoints -->
+          <div class="space-y-1.5">
+            <div class="text-[10px] font-semibold uppercase text-muted flex items-center gap-1">
+              <Clock class="w-3 h-3" />
+              <span>Estimasi Checkpoint Harga &amp; Jam (WIB)</span>
+            </div>
+            <div
+              v-for="(pt, idx) in forecast.primary_path"
+              :key="idx"
+              class="flex items-center justify-between gap-2 text-[11px] tfx-num bg-canvas px-2.5 py-1.5 rounded-btn border border-subtle"
+            >
+              <div class="min-w-0">
+                <div class="font-bold text-primary">
+                  {{ idx === 0 ? 'NOW ' : '~' }}{{ formatCheckpointTime(pt.time) }} WIB
+                  <span class="text-purple-400 ml-1">{{ pt.value }}</span>
+                </div>
+                <div class="text-[10px] text-muted truncate">{{ pt.note }}</div>
+              </div>
+              <span class="text-[10px] px-1.5 py-0.5 rounded-badge bg-elevated text-secondary shrink-0">
+                {{ pt.label }}
+              </span>
+            </div>
+          </div>
+
+          <p class="text-[10px] text-muted leading-relaxed">
+            {{ forecast.disclaimer }}
+          </p>
         </section>
 
         <!-- Active Strategy Zones List -->

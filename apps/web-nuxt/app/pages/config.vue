@@ -104,10 +104,37 @@ const riskForm = reactive({
   max_overall_dd_pct: 8.0,
   max_open_positions: 2,
   max_positions_per_symbol: 1,
+  max_total_open_risk_pct: 3.0,
   min_rr_ratio: 2.0,
   max_margin_usage_pct: 50.0,
   min_margin_level_pct: 300.0,
 })
+
+function applyRiskPreset(mode: 'prop_safe' | 'multi_pos_5_7') {
+  if (mode === 'prop_safe') {
+    riskForm.risk_per_trade_pct = 0.5
+    riskForm.daily_dd_soft_pause_pct = 2.2
+    riskForm.daily_dd_hard_close_pct = 2.7
+    riskForm.max_daily_loss_pct = 3.0
+    riskForm.max_overall_dd_pct = 8.0
+    riskForm.max_open_positions = 2
+    riskForm.max_positions_per_symbol = 1
+    riskForm.max_total_open_risk_pct = 3.0
+    riskForm.min_rr_ratio = 2.0
+    showToast('ok', 'Preset Prop-Firm Safe (Max DD 3%, 1 pos/simbol, RR 1:2) diterapkan. Klik Simpan!')
+  } else {
+    riskForm.risk_per_trade_pct = 1.0
+    riskForm.daily_dd_soft_pause_pct = 5.0
+    riskForm.daily_dd_hard_close_pct = 6.5
+    riskForm.max_daily_loss_pct = 7.0
+    riskForm.max_overall_dd_pct = 15.0
+    riskForm.max_open_positions = 10
+    riskForm.max_positions_per_symbol = 5
+    riskForm.max_total_open_risk_pct = 6.0
+    riskForm.min_rr_ratio = 1.5
+    showToast('ok', 'Preset Multi-Position Growth (Max Rugi 5-7%, hingga 5 pos/simbol, RR 1:1.5) diterapkan. Klik Simpan!')
+  }
+}
 
 function hydrateStrategyParams(code: string, overrides: Record<string, unknown> = {}) {
   const preset = WALK_FORWARD_PRESETS[code] || WALK_FORWARD_PRESETS.SMC_V1
@@ -156,6 +183,8 @@ watch(
     riskForm.max_overall_dd_pct = Number(cfg.max_overall_dd_pct)
     riskForm.max_open_positions = Number(cfg.max_open_positions)
     riskForm.max_positions_per_symbol = Number(cfg.max_positions_per_symbol)
+    const rawCap = (cfg.strategy_params as Record<string, unknown>)?.max_total_open_risk_pct
+    riskForm.max_total_open_risk_pct = rawCap ? Number(rawCap) : Number(cfg.max_daily_loss_pct)
     riskForm.min_rr_ratio = Number(cfg.min_rr_ratio)
     riskForm.max_margin_usage_pct = Number(cfg.max_margin_usage_pct)
     riskForm.min_margin_level_pct = Number(cfg.min_margin_level_pct)
@@ -219,9 +248,15 @@ async function saveRiskConfig() {
   if (!botConfig.value || !activeAccount.value) return
   saving.value = true
   try {
+    const { max_total_open_risk_pct: openRiskCap, ...dbRiskFields } = riskForm
+    const updatedParams = {
+      ...(botConfig.value.strategy_params || {}),
+      max_total_open_risk_pct: openRiskCap,
+      min_rr_ratio: riskForm.min_rr_ratio,
+    }
     const { error } = await client
       .from('bot_configs')
-      .update({ ...riskForm })
+      .update({ ...dbRiskFields, strategy_params: updatedParams })
       .eq('id', botConfig.value.id)
     if (error) {
       showToast('err', `Validasi DB menolak config risk: ${error.message}`)
@@ -229,7 +264,7 @@ async function saveRiskConfig() {
     }
     await sendCommand('RELOAD_CONFIG', {}, 120)
     await loadAccountDashboard()
-    showToast('ok', '8-Gate Risk Guard disimpan + RELOAD_CONFIG dikirim.')
+    showToast('ok', '8-Gate Risk & Multi-Position Cap disimpan + RELOAD_CONFIG dikirim.')
   } finally {
     saving.value = false
   }
@@ -565,7 +600,25 @@ const zoneGuideText = computed(() => {
     <!-- TAB 2: 8-GATE RISK GUARD & SYMBOL SESSION RULES -->
     <div v-else-if="activeTab === 'risk' && botConfig" class="space-y-5">
       <form class="tfx-card p-4 sm:p-6 space-y-4" @submit.prevent="saveRiskConfig">
-        <h2 class="tfx-heading text-sm font-bold">8-Gate Prop-Firm Friendly Risk Guard</h2>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="tfx-heading text-sm font-bold">8-Gate Risk Guard &amp; Multi-Position Cap</h2>
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="tfx-btn px-3 py-1.5 bg-elevated text-secondary hover:text-primary text-[11px] font-semibold"
+              @click="applyRiskPreset('prop_safe')"
+            >
+              Preset Prop-Firm (3%)
+            </button>
+            <button
+              type="button"
+              class="tfx-btn px-3 py-1.5 bg-elevated text-accent text-[11px] font-bold"
+              @click="applyRiskPreset('multi_pos_5_7')"
+            >
+              Preset Multi-Posisi (Max Rugi 5-7%, RR 1:1.5)
+            </button>
+          </div>
+        </div>
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
           <div>
@@ -600,8 +653,16 @@ const zoneGuideText = computed(() => {
             <input v-model.number="riskForm.max_overall_dd_pct" type="number" step="0.5" class="tfx-input w-full px-3 py-2 tfx-num" />
           </div>
           <div>
-            <label class="block text-muted mb-1">Max Open Positions</label>
+            <label class="block text-muted mb-1">Max Open Positions (Total)</label>
             <input v-model.number="riskForm.max_open_positions" type="number" min="1" max="20" class="tfx-input w-full px-3 py-2 tfx-num" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Max Positions / Simbol</label>
+            <input v-model.number="riskForm.max_positions_per_symbol" type="number" min="1" max="10" class="tfx-input w-full px-3 py-2 tfx-num" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Max Total Open Risk Cap (%)</label>
+            <input v-model.number="riskForm.max_total_open_risk_pct" type="number" step="0.5" min="1" max="15" class="tfx-input w-full px-3 py-2 tfx-num" />
           </div>
           <div>
             <label class="block text-muted mb-1">Minimal Risk:Reward (1:X)</label>

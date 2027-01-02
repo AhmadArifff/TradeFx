@@ -21,6 +21,7 @@ import type {
   ChartEmaPoint,
   ChartZone,
   EntryPlanAnalysis,
+  PathForecast,
   TradeRecord,
 } from '~/types/database'
 
@@ -32,12 +33,14 @@ const props = defineProps<{
   emaPeriod: number
   openTrades: TradeRecord[]
   entryPlan: EntryPlanAnalysis | null
+  forecast: PathForecast | null
   priceDigits: number
   pointSize: number
   showZones: boolean
   showEma: boolean
   showOrders: boolean
   showEntryPlan: boolean
+  showForecast: boolean
   highlightedZoneId: string | null
   displayTimezone: string
 }>()
@@ -48,6 +51,8 @@ const chartContainer = ref<HTMLElement | null>(null)
 let chart: IChartApi | null = null
 let candleSeries: ISeriesApi<'Candlestick'> | null = null
 let emaLine: ISeriesApi<'Line'> | null = null
+let forecastPrimaryLine: ISeriesApi<'Line'> | null = null
+let forecastAltLine: ISeriesApi<'Line'> | null = null
 let activePriceLines: IPriceLine[] = []
 let resizeObserver: ResizeObserver | null = null
 let lastFittedKey = ''
@@ -60,6 +65,7 @@ interface ZoneDrawItem {
   high: number
   startTime: number
   highlighted: boolean
+  isProjected?: boolean
 }
 
 class ZoneBoxesRenderer implements IPrimitivePaneRenderer {
@@ -100,16 +106,22 @@ class ZoneBoxesRenderer implements IPrimitivePaneRenderer {
         const width = Math.max(fullWidth - left, 0)
         if (width <= 0) continue
 
-        const baseHex = z.polarity === 'BULL' ? colors.bull : colors.bear
-        const fillAlpha = z.highlighted ? 0.34 : 0.18
-        const strokeAlpha = z.highlighted ? 1.0 : 0.8
+        const baseHex = z.isProjected ? '#a855f7' : z.polarity === 'BULL' ? colors.bull : colors.bear
+        const fillAlpha = z.highlighted ? 0.34 : z.isProjected ? 0.16 : 0.18
+        const strokeAlpha = z.highlighted ? 1.0 : 0.85
 
         ctx.fillStyle = hexToRgba(baseHex, fillAlpha)
         ctx.fillRect(left, top, width, boxHeight)
 
         ctx.strokeStyle = z.highlighted ? colors.accent : hexToRgba(baseHex, strokeAlpha)
         ctx.lineWidth = Math.max(1, Math.round((z.highlighted ? 2.5 : 1.5) * vRatio))
+        if (z.isProjected) {
+          ctx.setLineDash([Math.round(5 * hRatio), Math.round(4 * hRatio)])
+        } else {
+          ctx.setLineDash([])
+        }
         ctx.strokeRect(left + 0.5, top + 0.5, width - 1, boxHeight - 1)
+        ctx.setLineDash([])
 
         // Draw crisp inline zone label at top-right inside the zone box
         const fontSize = Math.round(10 * vRatio)
@@ -309,7 +321,53 @@ function applyThemeAndSeries() {
   }))
   emaLine.setData(emaData)
 
-  // Render translucent Zone Marking boxes
+  // Render Future Forecast Primary & Alternative Paths
+  if (forecastPrimaryLine && forecastAltLine) {
+    if (props.showForecast && props.forecast) {
+      forecastPrimaryLine.applyOptions({
+        color: '#a855f7',
+        lineWidth: 2,
+        lineStyle: LineStyle.Dashed,
+        visible: true,
+        priceLineVisible: false,
+        lastValueVisible: true,
+        pointMarkersVisible: true,
+        pointMarkersRadius: 4,
+        title: `PROYEKSI (${props.forecast.primary_probability_pct}%)`,
+      })
+      forecastPrimaryLine.setData(
+        props.forecast.primary_path.map((p) => ({
+          time: p.time as UTCTimestamp,
+          value: p.value,
+        })),
+      )
+
+      forecastAltLine.applyOptions({
+        color: pal.text,
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        visible: true,
+        priceLineVisible: false,
+        lastValueVisible: false,
+        pointMarkersVisible: true,
+        pointMarkersRadius: 3,
+        title: `ALT (${props.forecast.alt_probability_pct}%)`,
+      })
+      forecastAltLine.setData(
+        props.forecast.alt_path.map((p) => ({
+          time: p.time as UTCTimestamp,
+          value: p.value,
+        })),
+      )
+    } else {
+      forecastPrimaryLine.applyOptions({ visible: false })
+      forecastPrimaryLine.setData([])
+      forecastAltLine.applyOptions({ visible: false })
+      forecastAltLine.setData([])
+    }
+  }
+
+  // Render translucent Zone Marking boxes (+ optional Projected Target Zone)
   const zoneItems: ZoneDrawItem[] = props.showZones
     ? props.zones.map((z) => ({
         id: z.id,
@@ -321,6 +379,19 @@ function applyThemeAndSeries() {
         highlighted: props.highlightedZoneId === z.id,
       }))
     : []
+  if (props.showForecast && props.forecast?.projected_zone) {
+    const pz = props.forecast.projected_zone
+    zoneItems.push({
+      id: 'PROJECTED_TARGET_ZONE',
+      label: pz.label,
+      polarity: pz.polarity,
+      low: pz.low,
+      high: pz.high,
+      startTime: pz.start_time,
+      highlighted: false,
+      isProjected: true,
+    })
+  }
   zonePrimitive.setData(zoneItems, { bull: pal.bull, bear: pal.bear, accent: pal.accent })
 
   // Clear and re-draw active Open Position lines (Entry, SL, TP)
@@ -420,6 +491,8 @@ onMounted(() => {
   candleSeries = chart.addSeries(CandlestickSeries, {})
   candleSeries.attachPrimitive(zonePrimitive)
   emaLine = chart.addSeries(LineSeries, {})
+  forecastPrimaryLine = chart.addSeries(LineSeries, {})
+  forecastAltLine = chart.addSeries(LineSeries, {})
 
   applyThemeAndSeries()
 
@@ -440,10 +513,12 @@ watch(
     props.emaSeries,
     props.openTrades,
     props.entryPlan,
+    props.forecast,
     props.showZones,
     props.showEma,
     props.showOrders,
     props.showEntryPlan,
+    props.showForecast,
     props.highlightedZoneId,
     props.priceDigits,
     theme.value,
@@ -461,6 +536,8 @@ onBeforeUnmount(() => {
   chart = null
   candleSeries = null
   emaLine = null
+  forecastPrimaryLine = null
+  forecastAltLine = null
   activePriceLines = []
 })
 </script>

@@ -292,6 +292,38 @@ export interface EntryPlanAnalysis {
   factors: EntryRiskFactor[]
 }
 
+export interface ForecastWaypoint {
+  time: number
+  value: number
+  label: string
+  note: string
+}
+
+export interface ForecastProjectedZone {
+  low: number
+  high: number
+  start_time: number
+  end_time: number
+  polarity: 'BULL' | 'BEAR'
+  label: string
+}
+
+export interface PathForecast {
+  method: string
+  primary_side: 'BUY' | 'SELL'
+  primary_probability_pct: number
+  alt_probability_pct: number
+  pattern_sample_count: number
+  pattern_similarity_pct: number
+  pattern_bull_pct: number
+  pattern_bear_pct: number
+  bar_seconds: number
+  primary_path: ForecastWaypoint[]
+  alt_path: ForecastWaypoint[]
+  projected_zone: ForecastProjectedZone
+  disclaimer: string
+}
+
 export interface MarketAnalysisSummary {
   strategy_code: string
   htf_timeframe: string
@@ -320,6 +352,7 @@ export interface MarketAnalysisSummary {
   active_zones_total: number
   displayed_zones_count: number
   entry_plan?: EntryPlanAnalysis | null
+  forecast?: PathForecast | null
 }
 
 export interface MarketAnalysisSnapshot {
