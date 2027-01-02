@@ -274,13 +274,13 @@ async function triggerSyncChart() {
       <aside class="xl:col-span-4 space-y-4">
         <!-- Analysis Verdict Card -->
         <section v-if="summary" class="tfx-card p-4 space-y-3">
-          <div class="flex items-center justify-between">
-            <h2 class="tfx-heading text-sm font-bold flex items-center gap-1.5">
-              <Activity class="w-4 h-4 text-accent" />
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="tfx-heading text-xs sm:text-sm font-bold flex items-center gap-1.5">
+              <Activity class="w-4 h-4 text-accent shrink-0" />
               <span>Hasil Analisis Bot</span>
             </h2>
             <span
-              class="px-2 py-0.5 rounded-badge border text-[11px] font-bold tfx-num flex items-center gap-1"
+              class="px-2 py-0.5 rounded-badge border text-[11px] font-bold tfx-num flex items-center gap-1 whitespace-nowrap shrink-0"
               :class="biasBadgeClass"
             >
               <TrendingUp v-if="summary.htf_bias === 'BULL'" class="w-3 h-3" />

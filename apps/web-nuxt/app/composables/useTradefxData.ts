@@ -298,7 +298,7 @@ export function useTradefxData() {
         est_commission_per_lot: 0,
       })
 
-      await client.from('symbol_session_rules').insert([
+      const { error: ruleErr } = await client.from('symbol_session_rules').insert([
         {
           account_id: acc.id,
           owner_id: ownerId,
@@ -313,6 +313,7 @@ export function useTradefxData() {
           session_new_york: true,
           blackout_windows: [{ tz: 'UTC', start: '21:00', end: '22:15', reason: 'Gold Rollover' }],
           auto_close_before_swap: false,
+          swap_close_utc_hhmm: '23:45',
         },
         {
           account_id: acc.id,
@@ -331,6 +332,7 @@ export function useTradefxData() {
           swap_close_utc_hhmm: '23:45',
         },
       ])
+      if (ruleErr) throw new Error(ruleErr.message)
 
       await client.from('profit_sharing_configs').insert({
         account_id: acc.id,

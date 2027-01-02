@@ -91,31 +91,32 @@ class ZoneBoxesRenderer implements IPrimitivePaneRenderer {
         if (width <= 0) continue
 
         const baseHex = z.polarity === 'BULL' ? colors.bull : colors.bear
-        const fillAlpha = z.highlighted ? 0.28 : 0.14
-        const strokeAlpha = z.highlighted ? 0.95 : 0.65
+        const fillAlpha = z.highlighted ? 0.34 : 0.18
+        const strokeAlpha = z.highlighted ? 1.0 : 0.8
 
         ctx.fillStyle = hexToRgba(baseHex, fillAlpha)
         ctx.fillRect(left, top, width, boxHeight)
 
         ctx.strokeStyle = z.highlighted ? colors.accent : hexToRgba(baseHex, strokeAlpha)
-        ctx.lineWidth = Math.max(1, Math.round((z.highlighted ? 2 : 1) * vRatio))
+        ctx.lineWidth = Math.max(1, Math.round((z.highlighted ? 2.5 : 1.5) * vRatio))
         ctx.strokeRect(left + 0.5, top + 0.5, width - 1, boxHeight - 1)
 
         // Draw crisp inline zone label at top-right inside the zone box
         const fontSize = Math.round(10 * vRatio)
-        ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`
+        ctx.font = `700 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`
         const text = z.label
         const textW = ctx.measureText(text).width
         const padX = Math.round(6 * hRatio)
         const padY = Math.round(3 * vRatio)
         const badgeW = textW + padX * 2
         const badgeH = fontSize + padY * 2
-        const badgeX = Math.max(left + padX, fullWidth - badgeW - Math.round(8 * hRatio))
+        const maxBadgeX = Math.max(Math.round(4 * hRatio), fullWidth - badgeW - Math.round(8 * hRatio))
+        const badgeX = Math.min(Math.max(left + padX, maxBadgeX), maxBadgeX)
         const badgeY = top + Math.round(2 * vRatio)
 
-        ctx.fillStyle = hexToRgba(baseHex, z.highlighted ? 0.92 : 0.78)
+        ctx.fillStyle = z.highlighted ? colors.accent : hexToRgba(baseHex, 0.9)
         ctx.fillRect(badgeX, badgeY, badgeW, badgeH)
-        ctx.fillStyle = '#ffffff'
+        ctx.fillStyle = z.highlighted ? '#0b0e11' : '#ffffff'
         ctx.textBaseline = 'top'
         ctx.fillText(text, badgeX + padX, badgeY + padY)
       }
@@ -125,7 +126,7 @@ class ZoneBoxesRenderer implements IPrimitivePaneRenderer {
 }
 
 class ZoneBoxesPrimitive implements ISeriesPrimitive<Time> {
-  private attached: SeriesAttachedParameter<Time> | null = null
+  private _param: SeriesAttachedParameter<Time> | null = null
   private items: ZoneDrawItem[] = []
   private colors = { bull: '#10b981', bear: '#ef4444', accent: '#f59e0b' }
 
@@ -134,41 +135,33 @@ class ZoneBoxesPrimitive implements ISeriesPrimitive<Time> {
     renderer: () =>
       new ZoneBoxesRenderer(
         () => this.items,
-        () => this.attached?.chart ?? null,
-        () => (this.attached?.series as ISeriesApi<'Candlestick'> | null) ?? null,
+        () => this._param?.chart ?? null,
+        () => (this._param?.series as ISeriesApi<'Candlestick'> | null) ?? null,
         () => this.colors,
       ),
   }
 
-  attachedHandler(param: SeriesAttachedParameter<Time>) {
-    this.attached = param
+  attached(param: SeriesAttachedParameter<Time>) {
+    this._param = param
   }
 
-  attachedLifecycle(param: SeriesAttachedParameter<Time>) {
-    this.attached = param
+  detached() {
+    this._param = null
   }
 
-  // Lightweight Charts v5 calls `attached` and `detached`
-  attachedCallback?: (param: SeriesAttachedParameter<Time>) => void
+  updateAllViews() {
+    // Re-computed dynamically on each render frame via priceToCoordinate / timeToCoordinate
+  }
 
   setData(items: ZoneDrawItem[], colors: { bull: string; bear: string; accent: string }) {
     this.items = items
     this.colors = colors
-    this.attached?.requestUpdate()
+    this._param?.requestUpdate()
   }
 
   paneViews(): readonly IPrimitivePaneView[] {
     return [this.view]
   }
-}
-
-// Attach standard v5 lifecycle hooks on prototype cleanly
-;(ZoneBoxesPrimitive.prototype as unknown as { attached: (p: SeriesAttachedParameter<Time>) => void }).attached =
-  function (param: SeriesAttachedParameter<Time>) {
-    this.attachedHandler(param)
-  }
-;(ZoneBoxesPrimitive.prototype as unknown as { detached: () => void }).detached = function () {
-  this.attachedHandler(null as unknown as SeriesAttachedParameter<Time>)
 }
 
 const zonePrimitive = new ZoneBoxesPrimitive()

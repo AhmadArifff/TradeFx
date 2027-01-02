@@ -364,7 +364,7 @@ const zoneGuideText = computed(() => {
         <div class="flex flex-wrap items-center justify-between gap-2">
           <h2 class="tfx-heading text-sm font-bold">2. Parameter Strategi ({{ strategyCode }})</h2>
           <span class="text-[11px] text-muted">
-            Divadasi Pydantic v2 di Python Bot Engine sebelum aktif.
+            Divalidasi Pydantic v2 di Python Bot Engine sebelum aktif.
           </span>
         </div>
 
