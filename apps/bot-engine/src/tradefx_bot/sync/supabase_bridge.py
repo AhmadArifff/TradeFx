@@ -265,3 +265,15 @@ class SupabaseBridge:
             headers=headers,
         )
         resp.raise_for_status()
+
+    def upsert_market_analysis_snapshots(self, records: list[dict[str, Any]]) -> None:
+        if not records:
+            return
+        headers = {**self.headers, "Prefer": "resolution=merge-duplicates,return=minimal"}
+        resp = self._client.post(
+            f"{self.base_url}/rest/v1/market_analysis_snapshots",
+            params={"on_conflict": "account_id,canonical_symbol,timeframe"},
+            json=records,
+            headers=headers,
+        )
+        resp.raise_for_status()

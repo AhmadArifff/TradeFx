@@ -26,6 +26,7 @@ from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
 from tradefx_bot.strategies.factory import build_strategy
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
+from tradefx_bot.strategies.visual_snapshot import build_market_analysis_snapshot
 from tradefx_bot.sync.reconciler import (
     aggregate_closed_deals,
     midnight_utc_window,
@@ -99,6 +100,7 @@ class LiveBotWorker:
         self.eval_radar: list[dict[str, Any]] = []
         self._last_heartbeat_ts = 0.0
         self._last_snapshot_ts = 0.0
+        self._last_chart_sync_ts = 0.0
         self.executor = MT5OrderExecutor(connector, magic_number=self.magic_number)
 
     def _emit_alert(
@@ -293,6 +295,7 @@ class LiveBotWorker:
             self.bot_state = "RUNNING"
 
         self.push_heartbeat(force=True)
+        self.sync_market_analysis_snapshots(force=True)
         return True
 
     def _persist_runtime_state(self) -> None:
@@ -535,12 +538,17 @@ class LiveBotWorker:
                 _, _, bot_positions = self._build_portfolio()
                 self.sync_open_positions_to_db(bot_positions)
                 closed_cnt = self.reconcile_closed_trades(lookback_days=7)
+                chart_cnt = self.sync_market_analysis_snapshots(force=True)
                 self.push_heartbeat(force=True)
                 self.bridge.complete_command(
-                    cmd_id, status="EXECUTED", result_message=f"Synced now (closed_synced={closed_cnt})"
+                    cmd_id,
+                    status="EXECUTED",
+                    result_message=f"Synced now (closed={closed_cnt}, charts={chart_cnt})",
                 )
             elif ctype == "RELOAD_CONFIG":
                 ok, msg = self.load_cloud_config()
+                if ok:
+                    self.sync_market_analysis_snapshots(force=True)
                 self.bridge.complete_command(
                     cmd_id, status="EXECUTED" if ok else "FAILED", result_message=msg
                 )
@@ -680,6 +688,71 @@ class LiveBotWorker:
                             f"Moved SL to BE ({open_px}) on #{int(pos.ticket)}",
                         )
 
+    def sync_market_analysis_snapshots(self, *, force: bool = False) -> int:
+        """Upserts OHLCV + anti-repaint strategy zone snapshots for Web/Mobile chart view."""
+        now_mono = time.monotonic()
+        if not force and (now_mono - self._last_chart_sync_ts) < 60.0:
+            return 0
+        if not self.account_id or not self.owner_id:
+            return 0
+
+        utc_now = datetime.now(UTC)
+        ltf_tf = str(getattr(self.strategy.params, "ltf_timeframe", "M15"))
+        htf_tf = str(getattr(self.strategy.params, "htf_timeframe", "H1"))
+        snapshots: list[dict[str, Any]] = []
+
+        for canonical, rule in self.symbol_rules.items():
+            try:
+                spec = self.connector.inspect_symbol(canonical, rule.broker_symbol)
+                ltf_df = self.connector.fetch_ohlcv_utc(
+                    rule.broker_symbol,
+                    ltf_tf,
+                    bars=160,
+                    server_offset_seconds=self.server_offset_seconds,
+                )
+                htf_df = self.connector.fetch_ohlcv_utc(
+                    rule.broker_symbol,
+                    htf_tf,
+                    bars=180,
+                    server_offset_seconds=self.server_offset_seconds,
+                )
+                sess = self.risk_manager.session_filter.evaluate(utc_now, rule)
+                news_dec = self.news_filter.evaluate(utc_now, canonical)
+                is_weekend_closed = (not rule.allow_weekend) and (utc_now.weekday() >= 5)
+
+                for tf_code, disp_df in [(ltf_tf, ltf_df), (htf_tf, htf_df)]:
+                    snap = build_market_analysis_snapshot(
+                        account_id=self.account_id,
+                        owner_id=self.owner_id,
+                        strategy=self.strategy,
+                        canonical_symbol=canonical,
+                        broker_symbol=rule.broker_symbol,
+                        timeframe=tf_code,
+                        display_df=disp_df,
+                        htf_df=htf_df,
+                        ltf_df=ltf_df,
+                        current_bid=spec.bid,
+                        current_ask=spec.ask,
+                        digits=spec.digits,
+                        point=spec.point,
+                        spread_points=spec.spread_points,
+                        max_spread_points=rule.max_spread_points,
+                        session_ok=sess.allowed,
+                        session_reason=sess.reason,
+                        news_blocked=news_dec.blocked,
+                        news_reason=news_dec.reason,
+                        market_closed_weekend=is_weekend_closed,
+                        used_zone_counts=self.used_zone_counts,
+                    )
+                    snapshots.append(snap)
+            except (RuntimeError, ValueError, KeyError, httpx.HTTPError) as exc:
+                logger.warning("Chart snapshot skipped for %s: %s", canonical, exc)
+
+        if snapshots:
+            self.bridge.upsert_market_analysis_snapshots(snapshots)
+            self._last_chart_sync_ts = now_mono
+        return len(snapshots)
+
     def evaluate_signals_once(self) -> None:
         if self.bot_state != "RUNNING":
             return
@@ -803,6 +876,7 @@ class LiveBotWorker:
                 if self.reconcile_closed_trades(lookback_days=2) > 0:
                     self.push_heartbeat(force=True)
                 self.evaluate_signals_once()
+                self.sync_market_analysis_snapshots(force=False)
                 self.push_heartbeat()
                 if once:
                     break
