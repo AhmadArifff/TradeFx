@@ -126,6 +126,13 @@ export interface TradeRecord {
   close_reason: string | null
   strategy_code: string
   session_tag: string | null
+  signal_metadata?: {
+    risk_score?: number
+    risk_grade?: 'LOW_RISK' | 'MEDIUM_RISK' | 'HIGH_RISK'
+    risk_grade_label?: string
+    signal_reason?: string
+    rr_target?: number
+  } | null
   opened_at: string
   closed_at: string | null
 }
@@ -253,6 +260,38 @@ export interface ChartZone {
   distance_pts: number
 }
 
+export interface EntryRiskFactor {
+  code: string
+  label: string
+  score: number
+  max_score: number
+  status: 'PASS' | 'WARN' | 'FAIL'
+  detail: string
+}
+
+export interface EntryPlanAnalysis {
+  status: 'TRIGGERED_NOW' | 'PLANNED_PULLBACK' | 'NO_ZONE'
+  side: 'BUY' | 'SELL'
+  scenario_label: string
+  zone_label: string
+  distance_pts: number
+  entry_price: number
+  stop_loss: number
+  take_profit: number
+  rr_ratio: number
+  sl_atr_mult: number
+  currency: string
+  est_lot: number
+  est_risk_money: number | null
+  est_reward_money: number | null
+  risk_pct_actual: number | null
+  lot_exceeds_risk_budget: boolean
+  score: number
+  grade: 'LOW_RISK' | 'MEDIUM_RISK' | 'HIGH_RISK'
+  grade_label: string
+  factors: EntryRiskFactor[]
+}
+
 export interface MarketAnalysisSummary {
   strategy_code: string
   htf_timeframe: string
@@ -280,6 +319,7 @@ export interface MarketAnalysisSummary {
   nearest_bear_zone: ChartZone | null
   active_zones_total: number
   displayed_zones_count: number
+  entry_plan?: EntryPlanAnalysis | null
 }
 
 export interface MarketAnalysisSnapshot {

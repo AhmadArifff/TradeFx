@@ -47,6 +47,7 @@ const WALK_FORWARD_PRESETS: Record<string, Record<string, unknown>> = {
     cooldown_bars_after_sl: 4,
     min_rr_ratio: 2.5,
     auto_be_rr: 1.0,
+    min_entry_score: 55,
   },
   SND_V1: {
     htf_timeframe: 'H1',
@@ -64,6 +65,7 @@ const WALK_FORWARD_PRESETS: Record<string, Record<string, unknown>> = {
     cooldown_bars_after_sl: 4,
     min_rr_ratio: 2.0,
     auto_be_rr: 1.0,
+    min_entry_score: 55,
   },
   SNR_MULTI_TF_V1: {
     htf_timeframe: 'H1',
@@ -79,6 +81,7 @@ const WALK_FORWARD_PRESETS: Record<string, Record<string, unknown>> = {
     cooldown_bars_after_sl: 4,
     min_rr_ratio: 2.0,
     auto_be_rr: 0,
+    min_entry_score: 55,
   },
 }
 
@@ -447,6 +450,14 @@ const zoneGuideText = computed(() => {
               max="5"
               class="tfx-input w-full px-3 py-2 tfx-num"
             />
+          </div>
+          <div class="sm:col-span-2">
+            <label class="block text-muted mb-1">Filter Skor Risiko Minimum Bot (Entry Gate)</label>
+            <select v-model.number="strategyParams.min_entry_score" class="tfx-input w-full px-3 py-2">
+              <option :value="0">0+ (Semua Setup Valid 8-Gate)</option>
+              <option :value="55">55+ (Minimal MEDIUM RISK - Rekomendasi)</option>
+              <option :value="80">80+ (Hanya LOW RISK / Setup A+)</option>
+            </select>
           </div>
         </div>
 

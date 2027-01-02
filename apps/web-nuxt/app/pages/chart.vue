@@ -4,8 +4,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   Compass,
+  Crosshair,
   Layers,
   RefreshCw,
+  ShieldAlert,
   SlidersHorizontal,
   TrendingDown,
   TrendingUp,
@@ -26,6 +28,7 @@ const selectedSymbol = ref<'BTCUSD' | 'XAUUSD'>('BTCUSD')
 const selectedTimeframe = ref<'M15' | 'H1'>('M15')
 const showZones = ref(true)
 const showEma = ref(true)
+const showEntryPlan = ref(true)
 const showOrders = ref(true)
 const highlightedZoneId = ref<string | null>(null)
 const syncing = ref(false)
@@ -57,6 +60,14 @@ watch(selectedSymbol, () => {
 })
 
 const summary = computed(() => currentSnapshot.value?.analysis_summary_json || null)
+const entryPlan = computed(() => summary.value?.entry_plan || null)
+
+const riskBadgeClass = computed(() => {
+  const g = entryPlan.value?.grade
+  if (g === 'LOW_RISK') return 'bg-profit/20 border-profit text-profit'
+  if (g === 'MEDIUM_RISK') return 'bg-warning/20 border-warning text-warning'
+  return 'bg-loss/20 border-loss text-loss'
+})
 
 const symbolOpenTrades = computed(() =>
   trades.value.filter(
@@ -221,8 +232,12 @@ async function triggerSyncChart() {
               <span>EMA {{ summary?.ema_period ?? 50 }}</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input v-model="showEntryPlan" type="checkbox" />
+              <span>Plan Entry</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input v-model="showOrders" type="checkbox" />
-              <span>SL/TP ({{ symbolOpenTrades.length }})</span>
+              <span>Open SL/TP ({{ symbolOpenTrades.length }})</span>
             </label>
           </div>
         </div>
@@ -236,10 +251,12 @@ async function triggerSyncChart() {
             :ema-series="currentSnapshot.ema_series_json"
             :ema-period="summary?.ema_period ?? 50"
             :open-trades="symbolOpenTrades"
+            :entry-plan="entryPlan"
             :price-digits="currentSnapshot.price_digits"
             :point-size="Number(currentSnapshot.point_size)"
             :show-zones="showZones"
             :show-ema="showEma"
+            :show-entry-plan="showEntryPlan"
             :show-orders="showOrders"
             :highlighted-zone-id="highlightedZoneId"
             :display-timezone="displayTimezone"
@@ -320,6 +337,109 @@ async function triggerSyncChart() {
                 <CheckCircle2 v-else class="w-3 h-3" />
                 <span>{{ summary.news_blocked ? 'BLOCKED' : 'CLEAR' }}</span>
               </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Entry Analysis & 6-Factor Risk Score Card -->
+        <section v-if="entryPlan" class="tfx-card p-4 space-y-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 class="tfx-heading text-xs sm:text-sm font-bold flex items-center gap-1.5">
+              <Crosshair class="w-4 h-4 text-accent shrink-0" />
+              <span>Analisis Entry &amp; Skor</span>
+            </h2>
+            <span
+              class="px-2.5 py-1 rounded-badge border text-[11px] font-bold tfx-num whitespace-nowrap shrink-0"
+              :class="riskBadgeClass"
+            >
+              {{ entryPlan.grade_label }} &middot; {{ entryPlan.score }}/100
+            </span>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 text-xs tfx-num bg-elevated px-3 py-2 rounded-btn border border-subtle">
+            <span
+              class="font-bold"
+              :class="entryPlan.side === 'BUY' ? 'text-profit' : 'text-loss'"
+            >
+              {{ entryPlan.scenario_label }}
+            </span>
+            <span class="text-muted truncate">{{ entryPlan.zone_label }}</span>
+          </div>
+
+          <!-- Entry / SL / TP Coordinates -->
+          <div class="grid grid-cols-3 gap-2 text-xs tfx-num">
+            <div class="p-2 rounded-btn bg-canvas border border-subtle">
+              <div class="text-[10px] text-muted">Plan Entry</div>
+              <div class="font-bold text-info">{{ entryPlan.entry_price }}</div>
+            </div>
+            <div class="p-2 rounded-btn bg-canvas border border-subtle">
+              <div class="text-[10px] text-muted">Stop Loss</div>
+              <div class="font-bold text-loss">{{ entryPlan.stop_loss }}</div>
+            </div>
+            <div class="p-2 rounded-btn bg-canvas border border-subtle">
+              <div class="text-[10px] text-muted">TP (1:{{ entryPlan.rr_ratio }})</div>
+              <div class="font-bold text-profit">{{ entryPlan.take_profit }}</div>
+            </div>
+          </div>
+
+          <!-- Broker Real Sizing Preview -->
+          <div class="grid grid-cols-3 gap-2 text-[11px] tfx-num bg-elevated p-2.5 rounded-btn border border-subtle">
+            <div>
+              <div class="text-[10px] text-muted">Est. Lot</div>
+              <div class="font-bold text-primary">{{ entryPlan.est_lot }} lot</div>
+            </div>
+            <div>
+              <div class="text-[10px] text-muted">Est. Risiko</div>
+              <div class="font-bold text-loss">
+                {{ entryPlan.est_risk_money !== null ? `-${entryPlan.est_risk_money.toLocaleString()}` : '-' }}
+                <span v-if="entryPlan.est_risk_money !== null" class="text-[9px]">{{ entryPlan.currency }}</span>
+              </div>
+            </div>
+            <div>
+              <div class="text-[10px] text-muted">Est. Profit</div>
+              <div class="font-bold text-profit">
+                {{ entryPlan.est_reward_money !== null ? `+${entryPlan.est_reward_money.toLocaleString()}` : '-' }}
+                <span v-if="entryPlan.est_reward_money !== null" class="text-[9px]">{{ entryPlan.currency }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-if="entryPlan.lot_exceeds_risk_budget"
+            class="p-2.5 rounded-btn border border-warning bg-canvas text-[11px] text-warning flex items-start gap-2"
+          >
+            <ShieldAlert class="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              Lot minimum <strong>{{ entryPlan.est_lot }}</strong> pada jarak SL ini berisiko
+              <strong>{{ entryPlan.risk_pct_actual }}%</strong> (melebihi budget <strong>{{ botConfig?.risk_per_trade_pct ?? 0.5 }}%</strong>).
+              8-Gate Risk Guard akan menahan entry sampai jarak SL lebih ketat atau saldo lebih besar.
+            </span>
+          </div>
+
+          <!-- 6-Factor Transparent Score Breakdown -->
+          <div class="space-y-1.5 pt-1">
+            <div class="text-[10px] font-semibold uppercase text-muted">Rincian 6 Faktor Risiko</div>
+            <div
+              v-for="fac in entryPlan.factors"
+              :key="fac.code"
+              class="flex items-center justify-between gap-2 text-[11px] bg-canvas px-2.5 py-1.5 rounded-btn border border-subtle"
+            >
+              <div class="min-w-0">
+                <div class="font-semibold text-primary truncate">{{ fac.label }}</div>
+                <div class="text-[10px] text-muted truncate">{{ fac.detail }}</div>
+              </div>
+              <span
+                class="tfx-num font-bold shrink-0 px-1.5 py-0.5 rounded-badge text-[10px]"
+                :class="
+                  fac.status === 'PASS'
+                    ? 'bg-profit/15 text-profit'
+                    : fac.status === 'WARN'
+                      ? 'bg-warning/15 text-warning'
+                      : 'bg-loss/15 text-loss'
+                "
+              >
+                {{ fac.score }}/{{ fac.max_score }}
+              </span>
             </div>
           </div>
         </section>

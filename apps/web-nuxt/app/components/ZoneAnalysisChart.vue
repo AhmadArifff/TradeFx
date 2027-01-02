@@ -16,7 +16,13 @@ import {
   type Time,
   type UTCTimestamp,
 } from 'lightweight-charts'
-import type { ChartCandle, ChartEmaPoint, ChartZone, TradeRecord } from '~/types/database'
+import type {
+  ChartCandle,
+  ChartEmaPoint,
+  ChartZone,
+  EntryPlanAnalysis,
+  TradeRecord,
+} from '~/types/database'
 
 const props = defineProps<{
   seriesKey: string
@@ -25,11 +31,13 @@ const props = defineProps<{
   emaSeries: ChartEmaPoint[]
   emaPeriod: number
   openTrades: TradeRecord[]
+  entryPlan: EntryPlanAnalysis | null
   priceDigits: number
   pointSize: number
   showZones: boolean
   showEma: boolean
   showOrders: boolean
+  showEntryPlan: boolean
   highlightedZoneId: string | null
   displayTimezone: string
 }>()
@@ -321,6 +329,40 @@ function applyThemeAndSeries() {
   }
   activePriceLines = []
 
+  if (props.showEntryPlan && props.entryPlan) {
+    const plan = props.entryPlan
+    activePriceLines.push(
+      candleSeries.createPriceLine({
+        price: plan.entry_price,
+        color: '#38bdf8',
+        lineWidth: 1,
+        lineStyle: LineStyle.Dotted,
+        axisLabelVisible: true,
+        title: `PLAN ${plan.side} (${plan.grade_label} ${plan.score})`,
+      }),
+    )
+    activePriceLines.push(
+      candleSeries.createPriceLine({
+        price: plan.stop_loss,
+        color: pal.bear,
+        lineWidth: 1,
+        lineStyle: LineStyle.SparseDotted,
+        axisLabelVisible: true,
+        title: 'PLAN SL',
+      }),
+    )
+    activePriceLines.push(
+      candleSeries.createPriceLine({
+        price: plan.take_profit,
+        color: pal.bull,
+        lineWidth: 1,
+        lineStyle: LineStyle.SparseDotted,
+        axisLabelVisible: true,
+        title: `PLAN TP (1:${plan.rr_ratio})`,
+      }),
+    )
+  }
+
   if (props.showOrders) {
     for (const pos of props.openTrades) {
       activePriceLines.push(
@@ -397,9 +439,11 @@ watch(
     props.zones,
     props.emaSeries,
     props.openTrades,
+    props.entryPlan,
     props.showZones,
     props.showEma,
     props.showOrders,
+    props.showEntryPlan,
     props.highlightedZoneId,
     props.priceDigits,
     theme.value,
