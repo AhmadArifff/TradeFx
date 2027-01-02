@@ -126,6 +126,13 @@ export interface TradeRecord {
   close_reason: string | null
   strategy_code: string
   session_tag: string | null
+  signal_metadata?: {
+    risk_score?: number
+    risk_grade?: 'LOW_RISK' | 'MEDIUM_RISK' | 'HIGH_RISK'
+    risk_grade_label?: string
+    signal_reason?: string
+    rr_target?: number
+  } | null
   opened_at: string
   closed_at: string | null
 }
@@ -225,4 +232,142 @@ export interface CharityDisbursement {
   channel: string | null
   notes: string | null
   disbursed_at: string
+}
+
+export interface ChartCandle {
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+}
+
+export interface ChartEmaPoint {
+  time: number
+  value: number
+}
+
+export interface ChartZone {
+  id: string
+  kind: 'BULL_FVG' | 'BEAR_FVG' | 'DEMAND' | 'SUPPLY' | 'SUPPORT' | 'RESISTANCE'
+  polarity: 'BULL' | 'BEAR'
+  label: string
+  low: number
+  high: number
+  start_time: number
+  touches: number
+  used_count: number
+  distance_pts: number
+}
+
+export interface EntryRiskFactor {
+  code: string
+  label: string
+  score: number
+  max_score: number
+  status: 'PASS' | 'WARN' | 'FAIL'
+  detail: string
+}
+
+export interface EntryPlanAnalysis {
+  status: 'TRIGGERED_NOW' | 'PLANNED_PULLBACK' | 'NO_ZONE'
+  side: 'BUY' | 'SELL'
+  scenario_label: string
+  zone_label: string
+  distance_pts: number
+  entry_price: number
+  stop_loss: number
+  take_profit: number
+  rr_ratio: number
+  sl_atr_mult: number
+  currency: string
+  est_lot: number
+  est_risk_money: number | null
+  est_reward_money: number | null
+  risk_pct_actual: number | null
+  lot_exceeds_risk_budget: boolean
+  score: number
+  grade: 'LOW_RISK' | 'MEDIUM_RISK' | 'HIGH_RISK'
+  grade_label: string
+  factors: EntryRiskFactor[]
+}
+
+export interface ForecastWaypoint {
+  time: number
+  value: number
+  label: string
+  note: string
+}
+
+export interface ForecastProjectedZone {
+  low: number
+  high: number
+  start_time: number
+  end_time: number
+  polarity: 'BULL' | 'BEAR'
+  label: string
+}
+
+export interface PathForecast {
+  method: string
+  primary_side: 'BUY' | 'SELL'
+  primary_probability_pct: number
+  alt_probability_pct: number
+  pattern_sample_count: number
+  pattern_similarity_pct: number
+  pattern_bull_pct: number
+  pattern_bear_pct: number
+  bar_seconds: number
+  primary_path: ForecastWaypoint[]
+  alt_path: ForecastWaypoint[]
+  projected_zone: ForecastProjectedZone
+  disclaimer: string
+}
+
+export interface MarketAnalysisSummary {
+  strategy_code: string
+  htf_timeframe: string
+  ltf_timeframe: string
+  htf_bias: 'BULL' | 'BEAR' | 'NEUTRAL'
+  bos_bias: 'BULL' | 'BEAR' | 'NEUTRAL'
+  ema_bias: 'BULL' | 'BEAR' | 'NEUTRAL'
+  ema_period: number
+  current_bid: number
+  current_ask: number
+  current_mid: number
+  spread_points: number
+  max_spread_points: number
+  spread_ok: boolean
+  session_ok: boolean
+  session_reason: string
+  news_blocked: boolean
+  news_reason: string
+  market_closed_weekend: boolean
+  signal_action: 'BUY' | 'SELL' | 'HOLD'
+  signal_reason: string
+  verdict_title: string
+  verdict_detail: string
+  nearest_bull_zone: ChartZone | null
+  nearest_bear_zone: ChartZone | null
+  active_zones_total: number
+  displayed_zones_count: number
+  entry_plan?: EntryPlanAnalysis | null
+  forecast?: PathForecast | null
+}
+
+export interface MarketAnalysisSnapshot {
+  id: string
+  account_id: string
+  owner_id: string
+  canonical_symbol: string
+  broker_symbol: string
+  timeframe: 'M15' | 'M30' | 'H1' | 'H4'
+  strategy_code: string
+  price_digits: number
+  point_size: number
+  candles_json: ChartCandle[]
+  zones_json: ChartZone[]
+  ema_series_json: ChartEmaPoint[]
+  analysis_summary_json: MarketAnalysisSummary
+  updated_at: string
 }

@@ -282,8 +282,9 @@ class MT5Connector:
         timeframe_name: str,
         bars: int = 2000,
         server_offset_seconds: int = 0,
+        include_forming_bar: bool = False,
     ) -> pd.DataFrame:
-        """Downloads closed historical bars from MT5 and normalizes timestamps to True UTC."""
+        """Downloads OHLCV bars from MT5 (default pos=1 strict closed-candle; pos=0 optional for chart)."""
         mt5 = self._get_mt5()
         tf_attr = f"TIMEFRAME_{timeframe_name.upper()}"
         tf_val = getattr(mt5, tf_attr, None)
@@ -293,8 +294,9 @@ class MT5Connector:
         if not mt5.symbol_select(broker_symbol, True):
             raise RuntimeError(f"Cannot select symbol {broker_symbol}")
 
-        # Start from pos=1 so index 0 (currently forming open bar) is excluded (strict closed-candle)
-        rates = mt5.copy_rates_from_pos(broker_symbol, tf_val, 1, bars)
+        # pos=1 excludes currently forming open bar (strict anti-repaint); pos=0 includes live bar for visual chart
+        start_pos = 0 if include_forming_bar else 1
+        rates = mt5.copy_rates_from_pos(broker_symbol, tf_val, start_pos, bars)
         if rates is None or len(rates) == 0:
             raise RuntimeError(f"No historical rates for {broker_symbol} {timeframe_name}")
 

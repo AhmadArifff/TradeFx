@@ -111,6 +111,19 @@ function handleExport() {
             <span class="font-bold text-sm">{{ t.canonical_symbol }}</span>
             <span class="text-muted">{{ t.filled_volume }} lot &middot; {{ t.status }}</span>
             <span
+              v-if="t.signal_metadata?.risk_grade_label"
+              class="px-2 py-0.5 rounded-badge border text-[10px] font-bold"
+              :class="
+                t.signal_metadata.risk_grade === 'LOW_RISK'
+                  ? 'border-profit text-profit bg-profit/10'
+                  : t.signal_metadata.risk_grade === 'MEDIUM_RISK'
+                    ? 'border-warning text-warning bg-warning/10'
+                    : 'border-loss text-loss bg-loss/10'
+              "
+            >
+              {{ t.signal_metadata.risk_grade_label }} ({{ t.signal_metadata.risk_score }})
+            </span>
+            <span
               v-if="Number(t.swap) === 0"
               class="inline-flex items-center gap-1 text-[11px] text-profit"
             >

@@ -367,7 +367,7 @@ def cmd_db_migrate() -> int:
     return 0 if rls_ok else 1
 
 
-def cmd_demo_smoke_order(settings: BotSettings, symbol: str) -> int:
+def cmd_demo_smoke_order(settings: BotSettings, symbol: str, *, keep_open: bool = False) -> int:
     if settings.mt5_account_type != "DEMO":
         print("BLOCKED: demo-smoke-order is strictly restricted to MT5_ACCOUNT_TYPE=DEMO")
         return 1
@@ -384,10 +384,12 @@ def cmd_demo_smoke_order(settings: BotSettings, symbol: str) -> int:
         if not report.ok or canonical not in report.symbols:
             print(f"Preflight failed: {report.errors}")
             return 1
-        spec = report.symbols[canonical]
+        # Fetch fresh tick right before order submission to prevent stale-quote 10016
+        spec = conn.inspect_symbol(canonical, rules[canonical].broker_symbol)
         executor = MT5OrderExecutor(conn, magic_number=settings.mt5_magic_number)
-        # Anchor BUY SL strictly below BID and TP strictly above ASK with comfortable spread cushion
-        cushion_pts = max(spec.spread_points * 3, spec.trade_stops_level * 2, 1000)
+        # Anchor BUY SL strictly below BID and TP strictly above ASK with ~0.3% cushion
+        pct_pts = int((spec.bid * 0.003) / spec.point) if spec.point > 0 else 2000
+        cushion_pts = max(spec.spread_points * 5, spec.trade_stops_level * 2, pct_pts, 2000)
         sl = round(spec.bid - cushion_pts * spec.point, spec.digits)
         tp = round(spec.ask + cushion_pts * 2 * spec.point, spec.digits)
         open_res = executor.open_market_order(
@@ -402,6 +404,9 @@ def cmd_demo_smoke_order(settings: BotSettings, symbol: str) -> int:
         print(f"OPEN  : {open_res}")
         if not open_res.ok:
             return 1
+        if keep_open:
+            print("KEEP_OPEN: Position left open on DEMO account for visual Cockpit / Close test.")
+            return 0
         time.sleep(1.0)
         close_res = executor.close_positions_batch(only_bot_magic=True)
         print(f"CLOSE : {close_res}")
@@ -523,8 +528,13 @@ def main(argv: list[str] | None = None) -> int:
     p_cmp.add_argument("--symbol", default="XAUUSD", help="Canonical symbol (XAUUSD or BTCUSD)")
     p_cmp.add_argument("--balance", type=float, default=10_000.0)
 
-    p_smoke = sub.add_parser("demo-smoke-order", help="Open & immediately close 0.01 lot DEMO test")
+    p_smoke = sub.add_parser("demo-smoke-order", help="Open (& optionally close) 0.01 lot DEMO test")
     p_smoke.add_argument("--symbol", default="BTCUSD", help="Symbol to smoke-test (default BTCUSD)")
+    p_smoke.add_argument(
+        "--keep-open",
+        action="store_true",
+        help="Leave the 0.01 lot DEMO test position open so you can inspect & close it from Web Cockpit",
+    )
 
     args = parser.parse_args(argv)
     settings = BotSettings()
@@ -556,7 +566,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "compare":
         return cmd_compare(settings, symbol=args.symbol, initial_balance=args.balance)
     if args.command == "demo-smoke-order":
-        return cmd_demo_smoke_order(settings, symbol=args.symbol)
+        return cmd_demo_smoke_order(settings, symbol=args.symbol, keep_open=args.keep_open)
     return 1
 
 

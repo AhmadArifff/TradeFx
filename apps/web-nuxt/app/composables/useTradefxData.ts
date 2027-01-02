@@ -7,6 +7,7 @@ import type {
   CharityDisbursement,
   EquityPoint,
   HeartbeatStatus,
+  MarketAnalysisSnapshot,
   ProfitSharingConfig,
   ProfitSharingLedger,
   SymbolSessionRule,
@@ -69,6 +70,7 @@ export function useTradefxData() {
   const commands = useState<BotCommand[]>('tfx_commands', () => [])
   const equityCurve = useState<EquityPoint[]>('tfx_equity_curve', () => [])
   const backtests = useState<BacktestRun[]>('tfx_backtests', () => [])
+  const marketSnapshots = useState<MarketAnalysisSnapshot[]>('tfx_market_snapshots', () => [])
 
   const profitConfig = useState<ProfitSharingConfig | null>('tfx_profit_config', () => null)
   const charityBuckets = useState<CharityBucket[]>('tfx_charity_buckets', () => [])
@@ -122,20 +124,33 @@ export function useTradefxData() {
     if (!accId || !user.value) return
     loading.value = true
     try {
-      const [hbRes, cfgRes, rulesRes, tradesRes, cmdRes, eqRes, btRes, psCfgRes, bucketsRes, ledgersRes, disbRes] =
-        await Promise.all([
-          client.from('v_bot_heartbeat_status').select('*').eq('account_id', accId).maybeSingle(),
-          client.from('bot_configs').select('*').eq('account_id', accId).maybeSingle(),
-          client.from('symbol_session_rules').select('*').eq('account_id', accId).order('canonical_symbol'),
-          client.from('trades').select('*').eq('account_id', accId).order('opened_at', { ascending: false }).limit(200),
-          client.from('bot_commands').select('*').eq('account_id', accId).order('created_at', { ascending: false }).limit(15),
-          client.rpc('get_equity_curve', { p_account_id: accId, p_range: range }),
-          client.from('backtest_runs').select('*').order('created_at', { ascending: false }).limit(30),
-          client.from('profit_sharing_configs').select('*').eq('account_id', accId).maybeSingle(),
-          client.from('charity_buckets').select('*').order('priority_order'),
-          client.from('profit_sharing_ledgers').select('*').eq('account_id', accId).order('period_end', { ascending: false }),
-          client.from('charity_disbursements').select('*').eq('account_id', accId).order('disbursed_at', { ascending: false }),
-        ])
+      const [
+        hbRes,
+        cfgRes,
+        rulesRes,
+        tradesRes,
+        cmdRes,
+        eqRes,
+        btRes,
+        psCfgRes,
+        bucketsRes,
+        ledgersRes,
+        disbRes,
+        snapRes,
+      ] = await Promise.all([
+        client.from('v_bot_heartbeat_status').select('*').eq('account_id', accId).maybeSingle(),
+        client.from('bot_configs').select('*').eq('account_id', accId).maybeSingle(),
+        client.from('symbol_session_rules').select('*').eq('account_id', accId).order('canonical_symbol'),
+        client.from('trades').select('*').eq('account_id', accId).order('opened_at', { ascending: false }).limit(200),
+        client.from('bot_commands').select('*').eq('account_id', accId).order('created_at', { ascending: false }).limit(15),
+        client.rpc('get_equity_curve', { p_account_id: accId, p_range: range }),
+        client.from('backtest_runs').select('*').order('created_at', { ascending: false }).limit(30),
+        client.from('profit_sharing_configs').select('*').eq('account_id', accId).maybeSingle(),
+        client.from('charity_buckets').select('*').order('priority_order'),
+        client.from('profit_sharing_ledgers').select('*').eq('account_id', accId).order('period_end', { ascending: false }),
+        client.from('charity_disbursements').select('*').eq('account_id', accId).order('disbursed_at', { ascending: false }),
+        client.from('market_analysis_snapshots').select('*').eq('account_id', accId).order('canonical_symbol'),
+      ])
 
       heartbeat.value = (hbRes.data as HeartbeatStatus) || null
       botConfig.value = (cfgRes.data as BotConfig) || null
@@ -148,6 +163,7 @@ export function useTradefxData() {
       charityBuckets.value = (bucketsRes.data as CharityBucket[]) || []
       profitLedgers.value = (ledgersRes.data as ProfitSharingLedger[]) || []
       disbursements.value = (disbRes.data as CharityDisbursement[]) || []
+      marketSnapshots.value = (snapRes.data as MarketAnalysisSnapshot[]) || []
     } catch (err) {
       console.error('[TradeFX loadAccountDashboard]', err)
       showToast('err', 'Gagal sinkronisasi data dari Supabase.')
@@ -187,6 +203,13 @@ export function useTradefxData() {
       .on(
         'postgres_changes',
         { event: '*', schema: 'public', table: 'trades', filter: `account_id=eq.${accId}` },
+        () => {
+          loadAccountDashboard()
+        },
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'market_analysis_snapshots', filter: `account_id=eq.${accId}` },
         () => {
           loadAccountDashboard()
         },
@@ -275,7 +298,7 @@ export function useTradefxData() {
         est_commission_per_lot: 0,
       })
 
-      await client.from('symbol_session_rules').insert([
+      const { error: ruleErr } = await client.from('symbol_session_rules').insert([
         {
           account_id: acc.id,
           owner_id: ownerId,
@@ -290,6 +313,7 @@ export function useTradefxData() {
           session_new_york: true,
           blackout_windows: [{ tz: 'UTC', start: '21:00', end: '22:15', reason: 'Gold Rollover' }],
           auto_close_before_swap: false,
+          swap_close_utc_hhmm: '23:45',
         },
         {
           account_id: acc.id,
@@ -308,6 +332,7 @@ export function useTradefxData() {
           swap_close_utc_hhmm: '23:45',
         },
       ])
+      if (ruleErr) throw new Error(ruleErr.message)
 
       await client.from('profit_sharing_configs').insert({
         account_id: acc.id,
@@ -374,6 +399,7 @@ export function useTradefxData() {
     commands,
     equityCurve,
     backtests,
+    marketSnapshots,
     profitConfig,
     charityBuckets,
     profitLedgers,

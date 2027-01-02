@@ -64,6 +64,7 @@ class RiskConfig(BaseModel):
     auto_close_on_overall_cb: bool = True
     max_open_positions: int = Field(default=2, ge=1, le=20)
     max_positions_per_symbol: int = Field(default=1, ge=1)
+    max_total_open_risk_pct: float = Field(default=6.0, gt=0.0, le=20.0)
     min_rr_ratio: float = Field(default=2.00, ge=1.0, le=10.0)
     max_margin_usage_pct: float = Field(default=50.0, ge=5.0, le=90.0)
     min_margin_level_pct: float = Field(default=300.0, ge=150.0)
@@ -241,16 +242,29 @@ class BotSettings(BaseSettings):
     @model_validator(mode="after")
     def fallback_root_env_secrets(self) -> BotSettings:
         """If bot-engine/.env still has placeholder service_role, inherit from monorepo root .env."""
-        if not self.supabase_service_role_key or self.supabase_service_role_key.startswith("CHANGE_ME"):
-            root_env = Path(__file__).resolve().parents[4] / ".env"
-            if root_env.exists():
-                root_vals = dotenv_values(root_env)
-                root_key = str(root_vals.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
-                if root_key and not root_key.startswith("CHANGE_ME"):
-                    self.supabase_service_role_key = root_key
-                root_url = str(root_vals.get("SUPABASE_URL") or "").strip()
-                if (not self.supabase_url) and root_url:
-                    self.supabase_url = root_url
+        def _is_valid_service_key(val: str) -> bool:
+            cleaned = val.strip()
+            if not cleaned or cleaned.startswith(("CHANGE_ME", "PENDING_", "REPLACE_", "YOUR_")):
+                return False
+            return cleaned.startswith(("eyJ", "sb_secret_"))
+
+        if not _is_valid_service_key(self.supabase_service_role_key):
+            # Walk up to monorepo root (apps/bot-engine/src/tradefx_bot/core/config.py -> parents[5])
+            candidates = [
+                Path(__file__).resolve().parents[5] / ".env",
+                Path.cwd().parent.parent / ".env",
+            ]
+            for root_env in candidates:
+                if root_env.exists():
+                    root_vals = dotenv_values(root_env)
+                    root_key = str(root_vals.get("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
+                    if _is_valid_service_key(root_key):
+                        self.supabase_service_role_key = root_key
+                    root_url = str(root_vals.get("SUPABASE_URL") or "").strip()
+                    if (not self.supabase_url) and root_url:
+                        self.supabase_url = root_url
+                    if _is_valid_service_key(self.supabase_service_role_key):
+                        break
         return self
 
     def default_symbol_rules(self) -> dict[str, SymbolSessionRule]:

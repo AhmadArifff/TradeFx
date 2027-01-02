@@ -2,6 +2,7 @@
 import {
   Activity,
   BookOpen,
+  CandlestickChart,
   FlaskConical,
   HeartHandshake,
   LogOut,
@@ -27,11 +28,14 @@ const {
 
 const navItems = [
   { to: '/', label: 'Cockpit', short: 'Cockpit', icon: Activity },
+  { to: '/chart', label: 'Chart & Zones', short: 'Chart', icon: CandlestickChart },
   { to: '/trades', label: 'Trade Journal', short: 'Trades', icon: BookOpen },
   { to: '/barakah', label: 'Barakah 50/50', short: 'Barakah', icon: HeartHandshake },
-  { to: '/config', label: 'Risk & Rules', short: 'Config', icon: SlidersHorizontal },
+  { to: '/config', label: 'Strategy & Risk', short: 'Strategy', icon: SlidersHorizontal },
   { to: '/backtests', label: 'Backtest Lab', short: 'Tests', icon: FlaskConical },
 ]
+
+const mobileNavItems = computed(() => navItems.slice(0, 5))
 
 const themeOptions: Array<{ id: ThemeId; label: string; icon: Component }> = [
   { id: 'pixel', label: 'Pixel', icon: Sparkles },
@@ -197,7 +201,7 @@ onUnmounted(() => {
       aria-label="Mobile Navigation"
     >
       <NuxtLink
-        v-for="item in navItems"
+        v-for="item in mobileNavItems"
         :key="item.to"
         :to="item.to"
         class="flex flex-col items-center justify-center py-2 min-h-[56px] text-[10px] font-medium gap-1"

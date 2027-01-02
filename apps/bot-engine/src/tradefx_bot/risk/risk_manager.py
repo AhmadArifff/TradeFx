@@ -41,6 +41,7 @@ class PortfolioState:
     estimated_open_exit_commission: float = 0.0
     open_positions_total: int = 0
     open_positions_for_symbol: int = 0
+    open_positions_risk_amount: float = 0.0
     is_running: bool = True
     circuit_breaker_tripped: bool = False
     algo_trading_allowed: bool = True
@@ -281,6 +282,24 @@ class RiskManager:
             )
         lot = min(lot, symbol_spec.volume_max)
         actual_risk_amount = round(lot * loss_per_1_lot, 2)
+
+        # Gate 7B: Cumulative Open Risk Cap (protects multi-position accounts within 5-7% max loss)
+        daily_loss_so_far = max(0.0, dd.daily_basis_amount - portfolio.true_equity)
+        projected_worst_loss = (
+            daily_loss_so_far + max(0.0, portfolio.open_positions_risk_amount) + actual_risk_amount
+        )
+        projected_worst_pct = (
+            (projected_worst_loss / dd.daily_basis_amount) * 100.0
+            if dd.daily_basis_amount > 0
+            else 100.0
+        )
+        if projected_worst_pct > self.config.max_total_open_risk_pct + 1e-6:
+            return RiskDecision(
+                False,
+                f"TOTAL_OPEN_RISK_CAP:{projected_worst_pct:.2f}%>{self.config.max_total_open_risk_pct:.2f}%",
+                session_tag=sess.session_tag,
+                drawdown=dd,
+            )
 
         # Gate 8: Free Margin & Margin Level Guard
         req_margin = margin_calc(side, symbol_spec.broker_symbol, lot, entry_price)

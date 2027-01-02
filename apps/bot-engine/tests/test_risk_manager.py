@@ -252,3 +252,48 @@ def test_risk_manager_blocks_buy_sl_inside_spread_preventing_10016() -> None:
     assert res.approved is False
     assert res.reason == "BELOW_BROKER_STOPS_LEVEL"
 
+
+def test_risk_manager_enforces_cumulative_open_risk_cap() -> None:
+    rm = RiskManager(
+        RiskConfig(
+            risk_per_trade_pct=1.0,
+            max_open_positions=10,
+            max_positions_per_symbol=5,
+            max_total_open_risk_pct=6.0,
+            daily_dd_soft_pause_pct=5.0,
+            daily_dd_hard_close_pct=6.5,
+            max_daily_loss_pct=7.0,
+            max_overall_dd_pct=15.0,
+            min_rr_ratio=1.5,
+        )
+    )
+    # 5.5% already at risk across open positions -> adding another 1.0% would hit 6.5% > 6.0% cap!
+    portfolio = PortfolioState(
+        balance=10000,
+        equity=10000,
+        free_margin=8000,
+        margin_used=2000,
+        initial_balance=10000,
+        high_water_mark=10000,
+        daily_start_balance=10000,
+        daily_start_equity=10000,
+        open_positions_total=4,
+        open_positions_for_symbol=3,
+        open_positions_risk_amount=550.0,
+        margin_mode=MT5_MARGIN_MODE_RETAIL_HEDGING,
+    )
+    res = rm.evaluate_entry(
+        utc_now=_london_time(),
+        side="BUY",
+        entry_price=2650.0,
+        stop_loss=2640.0,
+        take_profit=2665.0,
+        symbol_spec=_spec(),
+        symbol_rule=_rule(),
+        portfolio=portfolio,
+        profit_calc=lambda s, sym, vol, o, c: (c - o) * vol * 100.0,
+        margin_calc=lambda s, sym, vol, p: 100.0,
+    )
+    assert res.approved is False
+    assert res.reason.startswith("TOTAL_OPEN_RISK_CAP")
+
