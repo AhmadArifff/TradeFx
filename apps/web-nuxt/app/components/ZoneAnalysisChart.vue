@@ -27,6 +27,7 @@ import type {
 
 const props = defineProps<{
   seriesKey: string
+  timeframe: string
   candles: ChartCandle[]
   zones: ChartZone[]
   emaSeries: ChartEmaPoint[]
@@ -266,11 +267,12 @@ function applyThemeAndSeries() {
       tickMarkFormatter: (t: Time) => {
         if (typeof t === 'number') {
           try {
+            const isDaily = props.timeframe === 'D1'
             return new Intl.DateTimeFormat('id-ID', {
               timeZone: props.displayTimezone || 'Asia/Jakarta',
-              hour: '2-digit',
-              minute: '2-digit',
-              hour12: false,
+              ...(isDaily
+                ? { day: '2-digit', month: 'short' }
+                : { hour: '2-digit', minute: '2-digit', hour12: false }),
             }).format(new Date(t * 1000))
           } catch {
             return ''

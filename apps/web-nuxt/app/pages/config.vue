@@ -85,6 +85,31 @@ const WALK_FORWARD_PRESETS: Record<string, Record<string, unknown>> = {
   },
 }
 
+const ALL_TF_OPTIONS = [
+  { code: 'M1', label: 'M1 (1 Menit)', minutes: 1 },
+  { code: 'M3', label: 'M3 (3 Menit)', minutes: 3 },
+  { code: 'M5', label: 'M5 (5 Menit)', minutes: 5 },
+  { code: 'M15', label: 'M15 (15 Menit)', minutes: 15 },
+  { code: 'M30', label: 'M30 (30 Menit)', minutes: 30 },
+  { code: 'H1', label: 'H1 (1 Jam)', minutes: 60 },
+  { code: 'H4', label: 'H4 (4 Jam)', minutes: 240 },
+  { code: 'D1', label: 'D1 (1 Hari)', minutes: 1440 },
+]
+
+function tfMinutes(code: unknown): number {
+  return ALL_TF_OPTIONS.find((t) => t.code === String(code || 'M15'))?.minutes ?? 15
+}
+
+function applyMultiTfPreset(htf: string, ltf: string, label: string) {
+  strategyParams.htf_timeframe = htf
+  strategyParams.ltf_timeframe = ltf
+  showToast('ok', `Preset Multi-TF ${label} (${htf} -> ${ltf}) diterapkan. Klik Simpan untuk mengaktifkan!`)
+}
+
+const isUltraFastScalping = computed(() =>
+  ['M1', 'M3'].includes(String(strategyParams.ltf_timeframe || '')),
+)
+
 const activeTab = ref<'strategy' | 'risk'>('strategy')
 const saving = ref(false)
 const strategies = ref<StrategyCatalogItem[]>([])
@@ -213,6 +238,10 @@ function applyWalkForwardPreset() {
 
 async function saveStrategyConfig() {
   if (!botConfig.value || !activeAccount.value) return
+  if (tfMinutes(strategyParams.htf_timeframe) < tfMinutes(strategyParams.ltf_timeframe)) {
+    showToast('err', 'HTF Timeframe (Zona) harus lebih besar atau sama dengan LTF Timeframe (Eksekusi).')
+    return
+  }
   saving.value = true
   try {
     const cleanParams: Record<string, unknown> = { ...strategyParams }
@@ -406,20 +435,65 @@ const zoneGuideText = computed(() => {
           </span>
         </div>
 
+        <!-- Multi-Timeframe Quick Presets -->
+        <div class="flex flex-wrap items-center gap-2 text-[11px]">
+          <span class="text-muted font-semibold">Preset Multi-TF:</span>
+          <button
+            type="button"
+            class="tfx-btn px-2.5 py-1 bg-elevated text-secondary hover:text-primary font-semibold"
+            @click="applyMultiTfPreset('M15', 'M1', 'Scalping')"
+          >
+            Scalping (M15 &rarr; M1)
+          </button>
+          <button
+            type="button"
+            class="tfx-btn px-2.5 py-1 bg-elevated text-secondary hover:text-primary font-semibold"
+            @click="applyMultiTfPreset('H1', 'M5', 'Fast Intraday')"
+          >
+            Fast (H1 &rarr; M5)
+          </button>
+          <button
+            type="button"
+            class="tfx-btn px-2.5 py-1 bg-elevated text-accent font-bold"
+            @click="applyMultiTfPreset('H1', 'M15', 'Standard')"
+          >
+            Standard (H1 &rarr; M15)
+          </button>
+          <button
+            type="button"
+            class="tfx-btn px-2.5 py-1 bg-elevated text-secondary hover:text-primary font-semibold"
+            @click="applyMultiTfPreset('D1', 'H4', 'Swing')"
+          >
+            Swing (D1 &rarr; H4)
+          </button>
+        </div>
+
+        <div
+          v-if="isUltraFastScalping"
+          class="p-3 rounded-btn border border-warning bg-canvas text-xs text-warning flex items-start gap-2"
+        >
+          <Info class="w-4 h-4 shrink-0 mt-0.5" />
+          <span>
+            <strong>Catatan Scalping M1/M3:</strong> Pada timeframe sangat cepat, spread broker (mis. BTCUSDm 640 pt) memakan porsi lebih besar dari jarak SL. Pastikan Spread Guard &amp; Total Open Risk Cap tetap aktif.
+          </span>
+        </div>
+
         <!-- Common Parameters -->
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
           <div>
             <label class="block text-muted mb-1">HTF Timeframe (Zona &amp; Bias)</label>
             <select v-model="strategyParams.htf_timeframe" class="tfx-input w-full px-3 py-2">
-              <option value="H1">H1 (1 Jam)</option>
-              <option value="H4">H4 (4 Jam)</option>
+              <option v-for="t in ALL_TF_OPTIONS" :key="t.code" :value="t.code">
+                {{ t.label }}
+              </option>
             </select>
           </div>
           <div>
             <label class="block text-muted mb-1">LTF Timeframe (Eksekusi)</label>
             <select v-model="strategyParams.ltf_timeframe" class="tfx-input w-full px-3 py-2">
-              <option value="M15">M15 (15 Menit)</option>
-              <option value="M30">M30 (30 Menit)</option>
+              <option v-for="t in ALL_TF_OPTIONS" :key="t.code" :value="t.code">
+                {{ t.label }}
+              </option>
             </select>
           </div>
           <div>

@@ -14,7 +14,18 @@ import {
   TrendingDown,
   TrendingUp,
 } from 'lucide-vue-next'
-import type { MarketAnalysisSnapshot } from '~/types/database'
+import type { MarketAnalysisSnapshot, TimeframeCode } from '~/types/database'
+
+const ALL_TIMEFRAMES: Array<{ code: TimeframeCode; label: string }> = [
+  { code: 'M1', label: '1m' },
+  { code: 'M3', label: '3m' },
+  { code: 'M5', label: '5m' },
+  { code: 'M15', label: '15m' },
+  { code: 'M30', label: '30m' },
+  { code: 'H1', label: '1H' },
+  { code: 'H4', label: '4H' },
+  { code: 'D1', label: '1D' },
+]
 
 const {
   activeAccount,
@@ -27,7 +38,7 @@ const {
 } = useTradefxData()
 
 const selectedSymbol = ref<'BTCUSD' | 'XAUUSD'>('BTCUSD')
-const selectedTimeframe = ref<'M15' | 'H1'>('M15')
+const selectedTimeframe = ref<TimeframeCode>('M15')
 const showZones = ref(true)
 const showEma = ref(true)
 const showEntryPlan = ref(true)
@@ -35,14 +46,6 @@ const showForecast = ref(true)
 const showOrders = ref(true)
 const highlightedZoneId = ref<string | null>(null)
 const syncing = ref(false)
-
-const availableTimeframes = computed(() => {
-  const tfs = marketSnapshots.value
-    .filter((s) => s.canonical_symbol === selectedSymbol.value)
-    .map((s) => s.timeframe)
-  const unique = Array.from(new Set(tfs))
-  return unique.length > 0 ? unique : (['M15', 'H1'] as const)
-})
 
 const currentSnapshot = computed<MarketAnalysisSnapshot | null>(() => {
   const exact = marketSnapshots.value.find(
@@ -54,12 +57,6 @@ const currentSnapshot = computed<MarketAnalysisSnapshot | null>(() => {
 
 watch(selectedSymbol, () => {
   highlightedZoneId.value = null
-  if (
-    availableTimeframes.value.length > 0 &&
-    !availableTimeframes.value.includes(selectedTimeframe.value as 'M15' | 'H1')
-  ) {
-    selectedTimeframe.value = availableTimeframes.value[0] as 'M15' | 'H1'
-  }
 })
 
 const summary = computed(() => currentSnapshot.value?.analysis_summary_json || null)
@@ -165,17 +162,17 @@ async function triggerSyncChart() {
           </button>
         </div>
 
-        <!-- Timeframe Switcher -->
-        <div class="flex items-center bg-surface border border-subtle rounded-btn p-0.5 text-xs">
+        <!-- 8-Timeframe Switcher (1m..1D TradingView Parity) -->
+        <div class="flex flex-wrap items-center bg-surface border border-subtle rounded-btn p-0.5 text-xs">
           <button
-            v-for="tf in availableTimeframes"
-            :key="tf"
+            v-for="tf in ALL_TIMEFRAMES"
+            :key="tf.code"
             type="button"
-            class="px-2.5 py-1.5 rounded-btn font-bold tfx-num min-h-[36px]"
-            :class="selectedTimeframe === tf ? 'bg-elevated text-primary border border-subtle' : 'text-muted hover:text-primary'"
-            @click="selectedTimeframe = tf as 'M15' | 'H1'"
+            class="px-2 py-1.5 rounded-btn font-bold tfx-num min-h-[36px]"
+            :class="selectedTimeframe === tf.code ? 'bg-elevated text-accent border border-subtle' : 'text-muted hover:text-primary'"
+            @click="selectedTimeframe = tf.code"
           >
-            {{ tf }}
+            {{ tf.label }}
           </button>
         </div>
 
@@ -267,6 +264,7 @@ async function triggerSyncChart() {
         <ClientOnly>
           <ZoneAnalysisChart
             :series-key="`${currentSnapshot.canonical_symbol}:${currentSnapshot.timeframe}`"
+            :timeframe="currentSnapshot.timeframe"
             :candles="currentSnapshot.candles_json"
             :zones="currentSnapshot.zones_json"
             :ema-series="currentSnapshot.ema_series_json"
