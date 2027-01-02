@@ -1,5 +1,14 @@
 <script setup lang="ts">
-import { Save } from 'lucide-vue-next'
+import {
+  CandlestickChart,
+  FlaskConical,
+  Info,
+  RotateCcw,
+  Save,
+  ShieldCheck,
+  SlidersHorizontal,
+  Sparkles,
+} from 'lucide-vue-next'
 
 const { client } = useSupabase()
 const {
@@ -19,11 +28,70 @@ interface StrategyCatalogItem {
   is_enabled: boolean
 }
 
+const WALK_FORWARD_PRESETS: Record<string, Record<string, unknown>> = {
+  SMC_V1: {
+    htf_timeframe: 'H1',
+    ltf_timeframe: 'M15',
+    fractal_period: 3,
+    fvg_min_gap_atr_mult: 0.25,
+    max_fvg_age_htf_bars: 60,
+    require_bos: false,
+    require_sweep: false,
+    sweep_lookback_ltf: 12,
+    sl_buffer_atr_mult: 1.2,
+    min_sl_atr_mult: 1.2,
+    min_candle_atr_mult: 0.2,
+    use_htf_ema_filter: true,
+    htf_ema_period: 50,
+    max_trades_per_zone: 1,
+    cooldown_bars_after_sl: 4,
+    min_rr_ratio: 2.5,
+    auto_be_rr: 1.0,
+  },
+  SND_V1: {
+    htf_timeframe: 'H1',
+    ltf_timeframe: 'M15',
+    base_body_max_atr_mult: 0.7,
+    impulse_body_atr_mult: 1.2,
+    max_zone_age_htf_bars: 80,
+    sl_buffer_atr_mult: 1.0,
+    min_sl_atr_mult: 1.0,
+    min_candle_atr_mult: 0.2,
+    require_pattern: true,
+    use_htf_ema_filter: true,
+    htf_ema_period: 50,
+    max_trades_per_zone: 1,
+    cooldown_bars_after_sl: 4,
+    min_rr_ratio: 2.0,
+    auto_be_rr: 1.0,
+  },
+  SNR_MULTI_TF_V1: {
+    htf_timeframe: 'H1',
+    ltf_timeframe: 'M15',
+    fractal_period: 3,
+    min_zone_touches: 2,
+    zone_padding_atr_mult: 0.4,
+    sl_buffer_atr_mult: 1.0,
+    min_candle_atr_mult: 0.2,
+    use_htf_ema_filter: true,
+    htf_ema_period: 50,
+    max_trades_per_zone: 1,
+    cooldown_bars_after_sl: 4,
+    min_rr_ratio: 2.0,
+    auto_be_rr: 0,
+  },
+}
+
+const activeTab = ref<'strategy' | 'risk'>('strategy')
 const saving = ref(false)
 const strategies = ref<StrategyCatalogItem[]>([])
-const form = reactive({
-  strategy_code: 'SMC_V1',
-  auto_be_rr: 1.0,
+
+const strategyCode = ref<string>('SMC_V1')
+const strategyParams = reactive<Record<string, unknown>>({
+  ...WALK_FORWARD_PRESETS.SMC_V1,
+})
+
+const riskForm = reactive({
   sizing_mode: 'RISK_PERCENT' as 'RISK_PERCENT' | 'FIXED_LOT',
   risk_per_trade_pct: 0.5,
   fixed_lot_size: 0.01,
@@ -38,6 +106,20 @@ const form = reactive({
   min_margin_level_pct: 300.0,
 })
 
+function hydrateStrategyParams(code: string, overrides: Record<string, unknown> = {}) {
+  const preset = WALK_FORWARD_PRESETS[code] || WALK_FORWARD_PRESETS.SMC_V1
+  const catalog = strategies.value.find((s) => s.code === code)
+  const merged = {
+    ...preset,
+    ...(catalog?.default_params || {}),
+    ...overrides,
+  }
+  for (const key of Object.keys(strategyParams)) {
+    delete strategyParams[key]
+  }
+  Object.assign(strategyParams, merged)
+}
+
 onMounted(async () => {
   const { data } = await client
     .from('strategy_catalog')
@@ -45,57 +127,106 @@ onMounted(async () => {
     .eq('is_enabled', true)
     .order('code')
   strategies.value = (data as StrategyCatalogItem[]) || []
+  if (botConfig.value) {
+    hydrateStrategyParams(
+      botConfig.value.strategy_code,
+      (botConfig.value.strategy_params as Record<string, unknown>) || {},
+    )
+  }
 })
 
 watch(
   botConfig,
   (cfg) => {
     if (!cfg) return
-    form.strategy_code = cfg.strategy_code
-    form.auto_be_rr = Number((cfg.strategy_params as Record<string, unknown>)?.auto_be_rr ?? 0)
-    form.sizing_mode = cfg.sizing_mode
-    form.risk_per_trade_pct = Number(cfg.risk_per_trade_pct)
-    form.fixed_lot_size = Number(cfg.fixed_lot_size)
-    form.daily_dd_soft_pause_pct = Number(cfg.daily_dd_soft_pause_pct)
-    form.daily_dd_hard_close_pct = Number(cfg.daily_dd_hard_close_pct)
-    form.max_daily_loss_pct = Number(cfg.max_daily_loss_pct)
-    form.max_overall_dd_pct = Number(cfg.max_overall_dd_pct)
-    form.max_open_positions = Number(cfg.max_open_positions)
-    form.max_positions_per_symbol = Number(cfg.max_positions_per_symbol)
-    form.min_rr_ratio = Number(cfg.min_rr_ratio)
-    form.max_margin_usage_pct = Number(cfg.max_margin_usage_pct)
-    form.min_margin_level_pct = Number(cfg.min_margin_level_pct)
+    strategyCode.value = cfg.strategy_code
+    hydrateStrategyParams(
+      cfg.strategy_code,
+      (cfg.strategy_params as Record<string, unknown>) || {},
+    )
+    riskForm.sizing_mode = cfg.sizing_mode
+    riskForm.risk_per_trade_pct = Number(cfg.risk_per_trade_pct)
+    riskForm.fixed_lot_size = Number(cfg.fixed_lot_size)
+    riskForm.daily_dd_soft_pause_pct = Number(cfg.daily_dd_soft_pause_pct)
+    riskForm.daily_dd_hard_close_pct = Number(cfg.daily_dd_hard_close_pct)
+    riskForm.max_daily_loss_pct = Number(cfg.max_daily_loss_pct)
+    riskForm.max_overall_dd_pct = Number(cfg.max_overall_dd_pct)
+    riskForm.max_open_positions = Number(cfg.max_open_positions)
+    riskForm.max_positions_per_symbol = Number(cfg.max_positions_per_symbol)
+    riskForm.min_rr_ratio = Number(cfg.min_rr_ratio)
+    riskForm.max_margin_usage_pct = Number(cfg.max_margin_usage_pct)
+    riskForm.min_margin_level_pct = Number(cfg.min_margin_level_pct)
   },
   { immediate: true },
 )
+
+function selectStrategy(code: string) {
+  strategyCode.value = code
+  if (botConfig.value && botConfig.value.strategy_code === code) {
+    hydrateStrategyParams(code, (botConfig.value.strategy_params as Record<string, unknown>) || {})
+  } else {
+    hydrateStrategyParams(code, {})
+  }
+}
+
+function applyWalkForwardPreset() {
+  const preset = WALK_FORWARD_PRESETS[strategyCode.value]
+  if (!preset) return
+  for (const key of Object.keys(strategyParams)) {
+    delete strategyParams[key]
+  }
+  Object.assign(strategyParams, { ...preset })
+  showToast('ok', `Preset optimal Walk-Forward diterapkan untuk ${strategyCode.value}. Klik Simpan untuk mengaktifkan.`)
+}
+
+async function saveStrategyConfig() {
+  if (!botConfig.value || !activeAccount.value) return
+  saving.value = true
+  try {
+    const cleanParams: Record<string, unknown> = { ...strategyParams }
+    const autoBe = Number(cleanParams.auto_be_rr ?? 0)
+    if (autoBe > 0) {
+      cleanParams.auto_be_rr = autoBe
+    } else {
+      delete cleanParams.auto_be_rr
+    }
+    const stratMinRr = Number(cleanParams.min_rr_ratio ?? riskForm.min_rr_ratio)
+
+    const { error } = await client
+      .from('bot_configs')
+      .update({
+        strategy_code: strategyCode.value,
+        strategy_params: cleanParams,
+        min_rr_ratio: Math.min(riskForm.min_rr_ratio, stratMinRr),
+      })
+      .eq('id', botConfig.value.id)
+    if (error) {
+      showToast('err', `Validasi DB menolak config strategi: ${error.message}`)
+      return
+    }
+    await sendCommand('RELOAD_CONFIG', {}, 120)
+    await loadAccountDashboard()
+    showToast('ok', `Strategi ${strategyCode.value} & parameter tersimpan. Chart zona otomatis diperbarui!`)
+  } finally {
+    saving.value = false
+  }
+}
 
 async function saveRiskConfig() {
   if (!botConfig.value || !activeAccount.value) return
   saving.value = true
   try {
-    const selectedCatalog = strategies.value.find((s) => s.code === form.strategy_code)
-    const baseParams =
-      form.strategy_code !== botConfig.value.strategy_code && selectedCatalog
-        ? { ...selectedCatalog.default_params }
-        : { ...(botConfig.value.strategy_params || {}) }
-    if (form.auto_be_rr > 0) {
-      baseParams.auto_be_rr = form.auto_be_rr
-    } else {
-      delete baseParams.auto_be_rr
-    }
-
-    const { auto_be_rr: _ignore, ...riskFields } = form
     const { error } = await client
       .from('bot_configs')
-      .update({ ...riskFields, strategy_params: baseParams })
+      .update({ ...riskForm })
       .eq('id', botConfig.value.id)
     if (error) {
-      showToast('err', `Validasi DB menolak config: ${error.message}`)
+      showToast('err', `Validasi DB menolak config risk: ${error.message}`)
       return
     }
     await sendCommand('RELOAD_CONFIG', {}, 120)
     await loadAccountDashboard()
-    showToast('ok', 'Strategi & 8-Gate Risk disimpan + perintah RELOAD_CONFIG dikirim.')
+    showToast('ok', '8-Gate Risk Guard disimpan + RELOAD_CONFIG dikirim.')
   } finally {
     saving.value = false
   }
@@ -111,134 +242,422 @@ async function saveSymbolRule(ruleId: string, patch: Record<string, unknown>) {
   await loadAccountDashboard()
   showToast('ok', 'Aturan sesi & swap-free simbol diperbarui.')
 }
+
+const zoneGuideText = computed(() => {
+  if (strategyCode.value === 'SMC_V1') {
+    return 'Menandai kotak Bullish & Bearish Fair Value Gap (FVG) dari HTF + garis EMA HTF + opsional Break of Structure (BOS) & Liquidity Sweep.'
+  }
+  if (strategyCode.value === 'SND_V1') {
+    return 'Menandai zona fresh Demand (DBR/RBR) dan Supply (RBD/DBD) hasil candle impulsif HTF + filter tren EMA.'
+  }
+  return 'Menandai pita Support & Resistance multi-touch terkonfirmasi fraktal HTF tanpa repaint + filter tren EMA.'
+})
 </script>
 
 <template>
   <div class="space-y-5">
-    <div>
-      <h1 class="tfx-heading text-base font-bold">Risk &amp; Session Rules</h1>
-      <p class="text-xs text-muted">
-        Zero Hardcode: seluruh perubahan langsung tersimpan di Supabase &amp; dibaca ulang oleh Python Bot Engine.
-      </p>
+    <!-- Header & Quick Links -->
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="tfx-heading text-base font-bold">Strategy Config &amp; Risk Rules</h1>
+        <p class="text-xs text-muted">
+          Atur strategi, parameter zona anti-repaint, dan 8-Gate Risk Guard secara langsung tanpa ubah kode.
+        </p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <NuxtLink
+          to="/chart"
+          class="tfx-btn px-3 py-1.5 bg-elevated text-primary text-xs font-semibold flex items-center gap-1.5 min-h-[38px]"
+        >
+          <CandlestickChart class="w-3.5 h-3.5 text-accent" />
+          <span>Lihat Chart &amp; Zones</span>
+        </NuxtLink>
+        <NuxtLink
+          to="/backtests"
+          class="tfx-btn px-3 py-1.5 bg-surface text-secondary hover:text-primary text-xs font-semibold flex items-center gap-1.5 min-h-[38px]"
+        >
+          <FlaskConical class="w-3.5 h-3.5" />
+          <span>Backtest Lab</span>
+        </NuxtLink>
+      </div>
     </div>
 
-    <!-- 8-Gate Risk Form -->
-    <form v-if="botConfig" class="tfx-card p-4 sm:p-6 space-y-4" @submit.prevent="saveRiskConfig">
-      <h2 class="tfx-heading text-sm font-bold">8-Gate Prop-Firm Friendly Risk Guard</h2>
+    <!-- 2-Tab Navigation -->
+    <div class="flex items-center gap-2 border-b border-subtle pb-2">
+      <button
+        type="button"
+        class="tfx-btn px-4 py-2 text-xs font-bold flex items-center gap-1.5"
+        :class="activeTab === 'strategy' ? 'bg-accent text-accent-fg' : 'bg-surface text-secondary hover:text-primary'"
+        @click="activeTab = 'strategy'"
+      >
+        <SlidersHorizontal class="w-3.5 h-3.5" />
+        <span>Strategy Lab &amp; Params</span>
+      </button>
+      <button
+        type="button"
+        class="tfx-btn px-4 py-2 text-xs font-bold flex items-center gap-1.5"
+        :class="activeTab === 'risk' ? 'bg-accent text-accent-fg' : 'bg-surface text-secondary hover:text-primary'"
+        @click="activeTab = 'risk'"
+      >
+        <ShieldCheck class="w-3.5 h-3.5" />
+        <span>8-Gate Risk &amp; Sessions</span>
+      </button>
+    </div>
 
-      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
-        <div class="sm:col-span-2">
-          <label class="block text-muted mb-1">Strategi Aktif (Dinamis dari strategy_catalog)</label>
-          <select v-model="form.strategy_code" class="tfx-input w-full px-3 py-2">
-            <option v-for="s in strategies" :key="s.code" :value="s.code">
-              {{ s.code }} - {{ s.name }}
-            </option>
-          </select>
+    <!-- TAB 1: STRATEGY LAB & PARAMETER EDITOR -->
+    <form
+      v-if="activeTab === 'strategy' && botConfig"
+      class="space-y-4"
+      @submit.prevent="saveStrategyConfig"
+    >
+      <!-- Strategy Cards Selector -->
+      <section class="tfx-card p-4 sm:p-5 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="tfx-heading text-sm font-bold">1. Pilih Mesin Strategi</h2>
+          <button
+            type="button"
+            class="tfx-btn px-3 py-1.5 bg-elevated text-accent text-xs font-bold flex items-center gap-1.5"
+            @click="applyWalkForwardPreset"
+          >
+            <RotateCcw class="w-3.5 h-3.5" />
+            <span>Pakai Preset Optimal Walk-Forward</span>
+          </button>
         </div>
-        <div>
-          <label class="block text-muted mb-1">Auto-Breakeven Trigger (R, 0 = Off)</label>
-          <input v-model.number="form.auto_be_rr" type="number" step="0.25" min="0" max="3" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Sizing Mode</label>
-          <select v-model="form.sizing_mode" class="tfx-input w-full px-3 py-2">
-            <option value="RISK_PERCENT">Dynamic Risk %</option>
-            <option value="FIXED_LOT">Fixed Lot</option>
-          </select>
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Risk / Trade (%)</label>
-          <input v-model.number="form.risk_per_trade_pct" type="number" step="0.05" min="0.1" max="5" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Fixed Lot (jika Fixed Mode)</label>
-          <input v-model.number="form.fixed_lot_size" type="number" step="0.01" min="0.01" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Daily DD Soft Pause (%)</label>
-          <input v-model.number="form.daily_dd_soft_pause_pct" type="number" step="0.1" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Daily DD Hard Close (%)</label>
-          <input v-model.number="form.daily_dd_hard_close_pct" type="number" step="0.1" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Max Daily Loss Limit (%)</label>
-          <input v-model.number="form.max_daily_loss_pct" type="number" step="0.1" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Max Overall DD (%)</label>
-          <input v-model.number="form.max_overall_dd_pct" type="number" step="0.5" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Max Open Positions</label>
-          <input v-model.number="form.max_open_positions" type="number" min="1" max="20" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-        <div>
-          <label class="block text-muted mb-1">Minimal Risk:Reward (1:X)</label>
-          <input v-model.number="form.min_rr_ratio" type="number" step="0.1" min="1" class="tfx-input w-full px-3 py-2 tfx-num" />
-        </div>
-      </div>
 
-      <div class="pt-2 flex justify-end">
-        <button
-          type="submit"
-          :disabled="saving"
-          class="tfx-btn px-5 py-2.5 bg-accent text-accent-fg font-bold text-xs sm:text-sm flex items-center gap-2"
-        >
-          <Save class="w-4 h-4" />
-          <span>{{ saving ? 'Menyimpan...' : 'Simpan & Reload Bot' }}</span>
-        </button>
-      </div>
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <button
+            v-for="s in strategies"
+            :key="s.code"
+            type="button"
+            class="text-left p-3.5 rounded-btn border transition-colors space-y-1.5"
+            :class="
+              strategyCode === s.code
+                ? 'border-accent bg-elevated'
+                : 'border-subtle bg-canvas hover:bg-elevated'
+            "
+            @click="selectStrategy(s.code)"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-bold text-xs tfx-num text-primary">{{ s.code }}</span>
+              <span
+                v-if="s.code === 'SMC_V1'"
+                class="px-2 py-0.5 rounded-badge bg-profit/20 text-profit text-[10px] font-bold flex items-center gap-1"
+              >
+                <Sparkles class="w-2.5 h-2.5" />
+                <span>OOS PF 1.96</span>
+              </span>
+            </div>
+            <div class="text-xs font-semibold text-primary">{{ s.name }}</div>
+            <p class="text-[11px] text-secondary leading-relaxed">{{ s.description }}</p>
+          </button>
+        </div>
+
+        <div class="p-3 rounded-btn bg-canvas border border-subtle text-xs text-secondary flex items-start gap-2">
+          <Info class="w-4 h-4 text-accent shrink-0 mt-0.5" />
+          <span><strong>Zone Marking di Chart:</strong> {{ zoneGuideText }}</span>
+        </div>
+      </section>
+
+      <!-- Dynamic Parameters Form -->
+      <section class="tfx-card p-4 sm:p-5 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="tfx-heading text-sm font-bold">2. Parameter Strategi ({{ strategyCode }})</h2>
+          <span class="text-[11px] text-muted">
+            Divadasi Pydantic v2 di Python Bot Engine sebelum aktif.
+          </span>
+        </div>
+
+        <!-- Common Parameters -->
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+          <div>
+            <label class="block text-muted mb-1">HTF Timeframe (Zona &amp; Bias)</label>
+            <select v-model="strategyParams.htf_timeframe" class="tfx-input w-full px-3 py-2">
+              <option value="H1">H1 (1 Jam)</option>
+              <option value="H4">H4 (4 Jam)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-muted mb-1">LTF Timeframe (Eksekusi)</label>
+            <select v-model="strategyParams.ltf_timeframe" class="tfx-input w-full px-3 py-2">
+              <option value="M15">M15 (15 Menit)</option>
+              <option value="M30">M30 (30 Menit)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Target Min RR (1:X)</label>
+            <input
+              v-model.number="strategyParams.min_rr_ratio"
+              type="number"
+              step="0.1"
+              min="1"
+              max="10"
+              class="tfx-input w-full px-3 py-2 tfx-num"
+            />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Auto-Breakeven Trigger (R, 0=Off)</label>
+            <input
+              v-model.number="strategyParams.auto_be_rr"
+              type="number"
+              step="0.25"
+              min="0"
+              max="3"
+              class="tfx-input w-full px-3 py-2 tfx-num"
+            />
+          </div>
+
+          <div>
+            <label class="block text-muted mb-1">SL Buffer (x ATR)</label>
+            <input
+              v-model.number="strategyParams.sl_buffer_atr_mult"
+              type="number"
+              step="0.1"
+              min="0.1"
+              max="4"
+              class="tfx-input w-full px-3 py-2 tfx-num"
+            />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Periode HTF EMA</label>
+            <input
+              v-model.number="strategyParams.htf_ema_period"
+              type="number"
+              min="10"
+              max="200"
+              class="tfx-input w-full px-3 py-2 tfx-num"
+            />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Cooldown Setelah SL (Bar)</label>
+            <input
+              v-model.number="strategyParams.cooldown_bars_after_sl"
+              type="number"
+              min="0"
+              max="50"
+              class="tfx-input w-full px-3 py-2 tfx-num"
+            />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Max Trade / Zona</label>
+            <input
+              v-model.number="strategyParams.max_trades_per_zone"
+              type="number"
+              min="1"
+              max="5"
+              class="tfx-input w-full px-3 py-2 tfx-num"
+            />
+          </div>
+        </div>
+
+        <!-- Strategy-Specific Parameters -->
+        <div class="pt-3 border-t border-subtle space-y-3">
+          <div class="text-xs font-bold text-secondary">Parameter Khusus {{ strategyCode }}</div>
+
+          <!-- SMC_V1 -->
+          <div v-if="strategyCode === 'SMC_V1'" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+            <div>
+              <label class="block text-muted mb-1">FVG Min Gap (x ATR)</label>
+              <input v-model.number="strategyParams.fvg_min_gap_atr_mult" type="number" step="0.05" min="0.1" max="2" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">Max Umur FVG (HTF Bar)</label>
+              <input v-model.number="strategyParams.max_fvg_age_htf_bars" type="number" min="10" max="300" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">Min Jarak SL (x ATR)</label>
+              <input v-model.number="strategyParams.min_sl_atr_mult" type="number" step="0.1" min="0.2" max="5" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">Sweep Lookback (LTF Bar)</label>
+              <input v-model.number="strategyParams.sweep_lookback_ltf" type="number" min="3" max="60" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <label class="inline-flex items-center gap-2 pt-1 cursor-pointer">
+              <input v-model="strategyParams.use_htf_ema_filter" type="checkbox" />
+              <span>Filter Tren HTF EMA</span>
+            </label>
+            <label class="inline-flex items-center gap-2 pt-1 cursor-pointer">
+              <input v-model="strategyParams.require_bos" type="checkbox" />
+              <span>Wajib Konfirmasi BOS</span>
+            </label>
+            <label class="inline-flex items-center gap-2 pt-1 cursor-pointer">
+              <input v-model="strategyParams.require_sweep" type="checkbox" />
+              <span>Wajib Liquidity Sweep</span>
+            </label>
+          </div>
+
+          <!-- SND_V1 -->
+          <div v-else-if="strategyCode === 'SND_V1'" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+            <div>
+              <label class="block text-muted mb-1">Max Body Base (x ATR)</label>
+              <input v-model.number="strategyParams.base_body_max_atr_mult" type="number" step="0.05" min="0.15" max="2" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">Min Body Impulse (x ATR)</label>
+              <input v-model.number="strategyParams.impulse_body_atr_mult" type="number" step="0.1" min="0.4" max="5" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">Max Umur Zona (HTF Bar)</label>
+              <input v-model.number="strategyParams.max_zone_age_htf_bars" type="number" min="10" max="300" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">Min Jarak SL (x ATR)</label>
+              <input v-model.number="strategyParams.min_sl_atr_mult" type="number" step="0.1" min="0.2" max="5" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <label class="inline-flex items-center gap-2 pt-1 cursor-pointer">
+              <input v-model="strategyParams.use_htf_ema_filter" type="checkbox" />
+              <span>Filter Tren HTF EMA</span>
+            </label>
+            <label class="inline-flex items-center gap-2 pt-1 cursor-pointer">
+              <input v-model="strategyParams.require_pattern" type="checkbox" />
+              <span>Wajib Pinbar/Engulfing</span>
+            </label>
+          </div>
+
+          <!-- SNR_MULTI_TF_V1 -->
+          <div v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 text-xs">
+            <div>
+              <label class="block text-muted mb-1">Fractal Period (Bar)</label>
+              <input v-model.number="strategyParams.fractal_period" type="number" min="2" max="10" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">Min Sentuhan Zona</label>
+              <input v-model.number="strategyParams.min_zone_touches" type="number" min="1" max="6" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <div>
+              <label class="block text-muted mb-1">Ketebalan Pita (x ATR)</label>
+              <input v-model.number="strategyParams.zone_padding_atr_mult" type="number" step="0.05" min="0.1" max="2" class="tfx-input w-full px-3 py-2 tfx-num" />
+            </div>
+            <label class="inline-flex items-center gap-2 pt-5 cursor-pointer">
+              <input v-model="strategyParams.use_htf_ema_filter" type="checkbox" />
+              <span>Filter Tren HTF EMA</span>
+            </label>
+          </div>
+        </div>
+
+        <div class="pt-3 border-t border-subtle flex flex-wrap items-center justify-between gap-3">
+          <p class="text-[11px] text-muted">
+            Tips anti-overfitting: evaluasi perubahan parameter minimal 20-30 trade di Backtest Lab sebelum dipakai di dana real.
+          </p>
+          <button
+            type="submit"
+            :disabled="saving"
+            class="tfx-btn px-5 py-2.5 bg-accent text-accent-fg font-bold text-xs sm:text-sm flex items-center gap-2"
+          >
+            <Save class="w-4 h-4" />
+            <span>{{ saving ? 'Menyimpan...' : 'Simpan Strategi & Update Chart' }}</span>
+          </button>
+        </div>
+      </section>
     </form>
 
-    <!-- Per-Symbol Session & Swap-Free Guard -->
-    <section class="tfx-card p-4 sm:p-6 space-y-4">
-      <h2 class="tfx-heading text-sm font-bold">Aturan Sesi DST &amp; Swap-Free Per Simbol</h2>
+    <!-- TAB 2: 8-GATE RISK GUARD & SYMBOL SESSION RULES -->
+    <div v-else-if="activeTab === 'risk' && botConfig" class="space-y-5">
+      <form class="tfx-card p-4 sm:p-6 space-y-4" @submit.prevent="saveRiskConfig">
+        <h2 class="tfx-heading text-sm font-bold">8-Gate Prop-Firm Friendly Risk Guard</h2>
 
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-        <div
-          v-for="rule in symbolRules"
-          :key="rule.id"
-          class="p-4 rounded-btn bg-elevated border border-subtle space-y-3 text-xs"
-        >
-          <div class="flex items-center justify-between">
-            <div class="font-bold text-sm tfx-num">{{ rule.canonical_symbol }} ({{ rule.broker_symbol }})</div>
-            <label class="inline-flex items-center gap-2 font-semibold">
-              <input
-                type="checkbox"
-                :checked="rule.is_enabled"
-                @change="saveSymbolRule(rule.id, { is_enabled: ($event.target as HTMLInputElement).checked })"
-              />
-              <span>Aktif</span>
-            </label>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
+          <div>
+            <label class="block text-muted mb-1">Sizing Mode</label>
+            <select v-model="riskForm.sizing_mode" class="tfx-input w-full px-3 py-2">
+              <option value="RISK_PERCENT">Dynamic Risk %</option>
+              <option value="FIXED_LOT">Fixed Lot</option>
+            </select>
           </div>
-
-          <div class="grid grid-cols-2 gap-2 tfx-num text-secondary">
-            <div>Max Spread: <strong class="text-primary">{{ rule.max_spread_points }} pt</strong></div>
-            <div>Max Dev: <strong class="text-primary">{{ rule.max_deviation_points }} pt</strong></div>
+          <div>
+            <label class="block text-muted mb-1">Risk / Trade (%)</label>
+            <input v-model.number="riskForm.risk_per_trade_pct" type="number" step="0.05" min="0.1" max="5" class="tfx-input w-full px-3 py-2 tfx-num" />
           </div>
-
-          <div class="flex flex-wrap gap-3 pt-1">
-            <label class="inline-flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                :checked="rule.trade_24_7"
-                @change="saveSymbolRule(rule.id, { trade_24_7: ($event.target as HTMLInputElement).checked, allow_weekend: ($event.target as HTMLInputElement).checked })"
-              />
-              <span>24/7 (Crypto)</span>
-            </label>
-            <label class="inline-flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                :checked="rule.auto_close_before_swap"
-                @change="saveSymbolRule(rule.id, { auto_close_before_swap: ($event.target as HTMLInputElement).checked })"
-              />
-              <span>Auto-Close Before Swap ({{ rule.swap_close_utc_hhmm }} UTC)</span>
-            </label>
+          <div>
+            <label class="block text-muted mb-1">Fixed Lot (jika Fixed Mode)</label>
+            <input v-model.number="riskForm.fixed_lot_size" type="number" step="0.01" min="0.01" class="tfx-input w-full px-3 py-2 tfx-num" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Daily DD Soft Pause (%)</label>
+            <input v-model.number="riskForm.daily_dd_soft_pause_pct" type="number" step="0.1" class="tfx-input w-full px-3 py-2 tfx-num" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Daily DD Hard Close (%)</label>
+            <input v-model.number="riskForm.daily_dd_hard_close_pct" type="number" step="0.1" class="tfx-input w-full px-3 py-2 tfx-num" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Max Daily Loss Limit (%)</label>
+            <input v-model.number="riskForm.max_daily_loss_pct" type="number" step="0.1" class="tfx-input w-full px-3 py-2 tfx-num" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Max Overall DD (%)</label>
+            <input v-model.number="riskForm.max_overall_dd_pct" type="number" step="0.5" class="tfx-input w-full px-3 py-2 tfx-num" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Max Open Positions</label>
+            <input v-model.number="riskForm.max_open_positions" type="number" min="1" max="20" class="tfx-input w-full px-3 py-2 tfx-num" />
+          </div>
+          <div>
+            <label class="block text-muted mb-1">Minimal Risk:Reward (1:X)</label>
+            <input v-model.number="riskForm.min_rr_ratio" type="number" step="0.1" min="1" class="tfx-input w-full px-3 py-2 tfx-num" />
           </div>
         </div>
-      </div>
-    </section>
+
+        <div class="pt-2 flex justify-end">
+          <button
+            type="submit"
+            :disabled="saving"
+            class="tfx-btn px-5 py-2.5 bg-accent text-accent-fg font-bold text-xs sm:text-sm flex items-center gap-2"
+          >
+            <Save class="w-4 h-4" />
+            <span>{{ saving ? 'Menyimpan...' : 'Simpan 8-Gate Risk & Reload Bot' }}</span>
+          </button>
+        </div>
+      </form>
+
+      <!-- Per-Symbol Session & Swap-Free Guard -->
+      <section class="tfx-card p-4 sm:p-6 space-y-4">
+        <h2 class="tfx-heading text-sm font-bold">Aturan Sesi DST &amp; Swap-Free Per Simbol</h2>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div
+            v-for="rule in symbolRules"
+            :key="rule.id"
+            class="p-4 rounded-btn bg-elevated border border-subtle space-y-3 text-xs"
+          >
+            <div class="flex items-center justify-between">
+              <div class="font-bold text-sm tfx-num">{{ rule.canonical_symbol }} ({{ rule.broker_symbol }})</div>
+              <label class="inline-flex items-center gap-2 font-semibold">
+                <input
+                  type="checkbox"
+                  :checked="rule.is_enabled"
+                  @change="saveSymbolRule(rule.id, { is_enabled: ($event.target as HTMLInputElement).checked })"
+                />
+                <span>Aktif</span>
+              </label>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 tfx-num text-secondary">
+              <div>Max Spread: <strong class="text-primary">{{ rule.max_spread_points }} pt</strong></div>
+              <div>Max Dev: <strong class="text-primary">{{ rule.max_deviation_points }} pt</strong></div>
+            </div>
+
+            <div class="flex flex-wrap gap-3 pt-1">
+              <label class="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  :checked="rule.trade_24_7"
+                  @change="saveSymbolRule(rule.id, { trade_24_7: ($event.target as HTMLInputElement).checked, allow_weekend: ($event.target as HTMLInputElement).checked })"
+                />
+                <span>24/7 (Crypto)</span>
+              </label>
+              <label class="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  :checked="rule.auto_close_before_swap"
+                  @change="saveSymbolRule(rule.id, { auto_close_before_swap: ($event.target as HTMLInputElement).checked })"
+                />
+                <span>Auto-Close Before Swap ({{ rule.swap_close_utc_hhmm }} UTC)</span>
+              </label>
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
   </div>
 </template>

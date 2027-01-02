@@ -226,3 +226,75 @@ export interface CharityDisbursement {
   notes: string | null
   disbursed_at: string
 }
+
+export interface ChartCandle {
+  time: number
+  open: number
+  high: number
+  low: number
+  close: number
+}
+
+export interface ChartEmaPoint {
+  time: number
+  value: number
+}
+
+export interface ChartZone {
+  id: string
+  kind: 'BULL_FVG' | 'BEAR_FVG' | 'DEMAND' | 'SUPPLY' | 'SUPPORT' | 'RESISTANCE'
+  polarity: 'BULL' | 'BEAR'
+  label: string
+  low: number
+  high: number
+  start_time: number
+  touches: number
+  used_count: number
+  distance_pts: number
+}
+
+export interface MarketAnalysisSummary {
+  strategy_code: string
+  htf_timeframe: string
+  ltf_timeframe: string
+  htf_bias: 'BULL' | 'BEAR' | 'NEUTRAL'
+  bos_bias: 'BULL' | 'BEAR' | 'NEUTRAL'
+  ema_bias: 'BULL' | 'BEAR' | 'NEUTRAL'
+  ema_period: number
+  current_bid: number
+  current_ask: number
+  current_mid: number
+  spread_points: number
+  max_spread_points: number
+  spread_ok: boolean
+  session_ok: boolean
+  session_reason: string
+  news_blocked: boolean
+  news_reason: string
+  market_closed_weekend: boolean
+  signal_action: 'BUY' | 'SELL' | 'HOLD'
+  signal_reason: string
+  verdict_title: string
+  verdict_detail: string
+  nearest_bull_zone: ChartZone | null
+  nearest_bear_zone: ChartZone | null
+  active_zones_total: number
+  displayed_zones_count: number
+}
+
+export interface MarketAnalysisSnapshot {
+  id: string
+  account_id: string
+  owner_id: string
+  canonical_symbol: string
+  broker_symbol: string
+  timeframe: 'M15' | 'M30' | 'H1' | 'H4'
+  strategy_code: string
+  price_digits: number
+  point_size: number
+  candles_json: ChartCandle[]
+  zones_json: ChartZone[]
+  ema_series_json: ChartEmaPoint[]
+  analysis_summary_json: MarketAnalysisSummary
+  updated_at: string
+}
