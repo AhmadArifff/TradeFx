@@ -65,11 +65,16 @@ const forecast = computed(() => summary.value?.forecast || null)
 
 function formatCheckpointTime(unixSec: number): string {
   try {
+    const tf = currentSnapshot.value?.timeframe || selectedTimeframe.value
+    const isDaily = tf === 'D1'
+    const isH4 = tf === 'H4'
     return new Intl.DateTimeFormat('id-ID', {
       timeZone: displayTimezone.value || 'Asia/Jakarta',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
+      ...(isDaily
+        ? { day: '2-digit', month: 'short' }
+        : isH4
+          ? { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false }
+          : { hour: '2-digit', minute: '2-digit', hour12: false }),
     }).format(new Date(unixSec * 1000))
   } catch {
     return '-'
