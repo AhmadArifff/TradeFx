@@ -467,6 +467,9 @@ class LiveBotWorker:
             (portfolio.equity / portfolio.margin_used) * 100.0 if portfolio.margin_used > 0 else None
         )
 
+        if bot_positions:
+            self.sync_open_positions_to_db(bot_positions)
+
         self.bridge.upsert_heartbeat(
             account_id=self.account_id,
             owner_id=self.owner_id,
@@ -559,6 +562,7 @@ class LiveBotWorker:
                 # Always force PAUSED even on PARTIAL_FAILED
                 self.bot_state = "PAUSED"
                 self.bridge.update_bot_config_state(self.account_id, is_running=False)
+                self.reconcile_closed_trades(lookback_days=2)
                 self.bridge.complete_command(
                     cmd_id,
                     status=res.status,
@@ -587,6 +591,8 @@ class LiveBotWorker:
                     )
                 else:
                     res = self.executor.close_position(match)
+                    if res.ok:
+                        self.reconcile_closed_trades(lookback_days=2)
                     self.bridge.complete_command(
                         cmd_id,
                         status="EXECUTED" if res.ok else "FAILED",
