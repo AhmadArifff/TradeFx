@@ -689,9 +689,9 @@ class LiveBotWorker:
                         )
 
     def sync_market_analysis_snapshots(self, *, force: bool = False) -> int:
-        """Upserts OHLCV + anti-repaint strategy zone snapshots for Web/Mobile chart view."""
+        """Upserts OHLCV (incl. live forming bar) + strict closed-candle strategy zones every 15s."""
         now_mono = time.monotonic()
-        if not force and (now_mono - self._last_chart_sync_ts) < 60.0:
+        if not force and (now_mono - self._last_chart_sync_ts) < 15.0:
             return 0
         if not self.account_id or not self.owner_id:
             return 0
@@ -704,23 +704,28 @@ class LiveBotWorker:
         for canonical, rule in self.symbol_rules.items():
             try:
                 spec = self.connector.inspect_symbol(canonical, rule.broker_symbol)
-                ltf_df = self.connector.fetch_ohlcv_utc(
+                ltf_live_df = self.connector.fetch_ohlcv_utc(
                     rule.broker_symbol,
                     ltf_tf,
-                    bars=160,
+                    bars=161,
                     server_offset_seconds=self.server_offset_seconds,
+                    include_forming_bar=True,
                 )
-                htf_df = self.connector.fetch_ohlcv_utc(
+                htf_live_df = self.connector.fetch_ohlcv_utc(
                     rule.broker_symbol,
                     htf_tf,
-                    bars=180,
+                    bars=181,
                     server_offset_seconds=self.server_offset_seconds,
+                    include_forming_bar=True,
                 )
+                # Keep strategy zones & signal evaluation 100% anti-repaint (exclude forming bar)
+                ltf_closed_df = ltf_live_df.iloc[:-1].reset_index(drop=True)
+                htf_closed_df = htf_live_df.iloc[:-1].reset_index(drop=True)
                 sess = self.risk_manager.session_filter.evaluate(utc_now, rule)
                 news_dec = self.news_filter.evaluate(utc_now, canonical)
                 is_weekend_closed = (not rule.allow_weekend) and (utc_now.weekday() >= 5)
 
-                for tf_code, disp_df in [(ltf_tf, ltf_df), (htf_tf, htf_df)]:
+                for tf_code, disp_df in [(ltf_tf, ltf_live_df), (htf_tf, htf_live_df)]:
                     snap = build_market_analysis_snapshot(
                         account_id=self.account_id,
                         owner_id=self.owner_id,
@@ -729,8 +734,8 @@ class LiveBotWorker:
                         broker_symbol=rule.broker_symbol,
                         timeframe=tf_code,
                         display_df=disp_df,
-                        htf_df=htf_df,
-                        ltf_df=ltf_df,
+                        htf_df=htf_closed_df,
+                        ltf_df=ltf_closed_df,
                         current_bid=spec.bid,
                         current_ask=spec.ask,
                         digits=spec.digits,

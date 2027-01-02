@@ -230,6 +230,7 @@ async function triggerSyncChart() {
         <!-- TradingView Lightweight Chart -->
         <ClientOnly>
           <ZoneAnalysisChart
+            :series-key="`${currentSnapshot.canonical_symbol}:${currentSnapshot.timeframe}`"
             :candles="currentSnapshot.candles_json"
             :zones="currentSnapshot.zones_json"
             :ema-series="currentSnapshot.ema_series_json"

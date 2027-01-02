@@ -19,6 +19,7 @@ import {
 import type { ChartCandle, ChartEmaPoint, ChartZone, TradeRecord } from '~/types/database'
 
 const props = defineProps<{
+  seriesKey: string
   candles: ChartCandle[]
   zones: ChartZone[]
   emaSeries: ChartEmaPoint[]
@@ -41,6 +42,7 @@ let candleSeries: ISeriesApi<'Candlestick'> | null = null
 let emaLine: ISeriesApi<'Line'> | null = null
 let activePriceLines: IPriceLine[] = []
 let resizeObserver: ResizeObserver | null = null
+let lastFittedKey = ''
 
 interface ZoneDrawItem {
   id: string
@@ -358,7 +360,10 @@ function applyThemeAndSeries() {
     }
   }
 
-  chart.timeScale().fitContent()
+  if (lastFittedKey !== props.seriesKey) {
+    chart.timeScale().fitContent()
+    lastFittedKey = props.seriesKey
+  }
 }
 
 onMounted(() => {
