@@ -74,3 +74,8 @@ def test_visual_snapshot_works_for_all_three_strategies() -> None:
         summary = snap["analysis_summary_json"]
         assert summary["verdict_title"]
         assert summary["htf_bias"] in ("BULL", "BEAR", "NEUTRAL")
+        plan = summary["entry_plan"]
+        if plan is not None:
+            assert 0 <= plan["score"] <= 100
+            assert plan["grade"] in ("LOW_RISK", "MEDIUM_RISK", "HIGH_RISK")
+            assert len(plan["factors"]) == 6

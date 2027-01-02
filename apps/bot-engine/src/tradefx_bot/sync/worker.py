@@ -20,12 +20,14 @@ from tradefx_bot.core.config import (
 from tradefx_bot.mt5.connector import MT5Connector
 from tradefx_bot.mt5.order_executor import MT5OrderExecutor
 from tradefx_bot.notify.telegram_queue import AlertSeverity, TelegramAlertQueue
+from tradefx_bot.risk.entry_scorer import score_entry_setup
 from tradefx_bot.risk.risk_manager import CircuitBreakerLevel, PortfolioState, RiskManager
 from tradefx_bot.sessions.news_filter import HighImpactNewsFilter
 from tradefx_bot.sessions.utc_and_session import DSTSessionFilter
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
 from tradefx_bot.strategies.factory import build_strategy
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
+from tradefx_bot.strategies.utils import compute_atr
 from tradefx_bot.strategies.visual_snapshot import build_market_analysis_snapshot
 from tradefx_bot.sync.reconciler import (
     aggregate_closed_deals,
@@ -70,6 +72,7 @@ class LiveBotWorker:
         self.owner_id = ""
         self.magic_number = settings.mt5_magic_number
         self.initial_balance = 0.0
+        self.account_currency = settings.mt5_account_currency
         self.daily_reset_tz = settings.daily_reset_tz
         self.safe_boot_paused = True
 
@@ -80,6 +83,7 @@ class LiveBotWorker:
         self.last_processed_bars: dict[str, str] = {}
         self.used_zone_counts: dict[str, int] = {}
         self._reconciled_closed_ids: set[int] = set()
+        self._position_signal_meta: dict[int, dict[str, Any]] = {}
 
         self.risk_config = RiskConfig(est_commission_per_lot=settings.est_commission_per_lot)
         self.news_filter = HighImpactNewsFilter(
@@ -93,6 +97,7 @@ class LiveBotWorker:
         )
         self.strategy: BaseStrategy = SnRMultiTFStrategy(SnRStrategyParams())
         self.auto_be_rr: float | None = None
+        self.min_entry_score: int = 0
         self.symbol_rules: dict[str, SymbolSessionRule] = settings.default_symbol_rules()
         self.circuit_breaker_tripped = False
         self.server_offset_seconds = 0
@@ -171,6 +176,8 @@ class LiveBotWorker:
             strategy_code = str(cfg.get("strategy_code") or "SNR_MULTI_TF_V1")
             raw_be = params_raw.get("auto_be_rr")
             new_auto_be = float(raw_be) if raw_be is not None and float(raw_be) > 0 else None
+            raw_min_score = params_raw.get("min_entry_score")
+            new_min_score = max(0, min(100, int(raw_min_score))) if raw_min_score is not None else 0
             new_strategy = build_strategy(strategy_code, params_raw)
         except (ValidationError, KeyError, ValueError) as exc:
             return False, f"Invalid config rejected (keeping previous valid config): {exc}"
@@ -181,6 +188,7 @@ class LiveBotWorker:
         )
         self.strategy = new_strategy
         self.auto_be_rr = new_auto_be
+        self.min_entry_score = new_min_score
         self.circuit_breaker_tripped = bool(cfg.get("circuit_breaker_tripped", False))
 
         rules_rows = self.bridge.fetch_symbol_rules(self.account_id)
@@ -238,6 +246,7 @@ class LiveBotWorker:
         self.owner_id = str(cloud_acc["owner_id"])
         self.magic_number = int(cloud_acc["magic_number"])
         self.initial_balance = float(cloud_acc["initial_balance"])
+        self.account_currency = str(cloud_acc.get("account_currency") or acc.currency)
         self.daily_reset_tz = str(cloud_acc.get("daily_reset_tz") or self.settings.daily_reset_tz)
         self.safe_boot_paused = bool(cloud_acc.get("safe_boot_paused", True))
         self.executor = MT5OrderExecutor(self.connector, magic_number=self.magic_number)
@@ -375,6 +384,7 @@ class LiveBotWorker:
                     "net_profit": float(getattr(p, "profit", 0.0)) + float(getattr(p, "swap", 0.0)),
                     "status": "OPEN",
                     "strategy_code": self.strategy.code,
+                    "signal_metadata": self._position_signal_meta.get(int(p.ticket), {}),
                     "opened_at": datetime.fromtimestamp(int(p.time), tz=UTC).isoformat(),
                 }
             )
@@ -699,6 +709,8 @@ class LiveBotWorker:
         utc_now = datetime.now(UTC)
         ltf_tf = str(getattr(self.strategy.params, "ltf_timeframe", "M15"))
         htf_tf = str(getattr(self.strategy.params, "htf_timeframe", "H1"))
+        portfolio, _, _ = self._build_portfolio()
+        dd = self.risk_manager.evaluate_drawdown(portfolio)
         snapshots: list[dict[str, Any]] = []
 
         for canonical, rule in self.symbol_rules.items():
@@ -748,6 +760,14 @@ class LiveBotWorker:
                         news_reason=news_dec.reason,
                         market_closed_weekend=is_weekend_closed,
                         used_zone_counts=self.used_zone_counts,
+                        account_balance=portfolio.balance,
+                        account_currency=self.account_currency,
+                        risk_per_trade_pct=self.risk_config.risk_per_trade_pct,
+                        daily_dd_used_pct=dd.daily_dd_pct,
+                        volume_min=spec.volume_min,
+                        volume_step=spec.volume_step,
+                        volume_max=spec.volume_max,
+                        profit_calc=self.connector.calc_profit,
                     )
                     snapshots.append(snap)
             except (RuntimeError, ValueError, KeyError, httpx.HTTPError) as exc:
@@ -820,6 +840,39 @@ class LiveBotWorker:
                     self._record_radar(canonical, "SKIP", decision.reason)
                     continue
 
+                # Compute deterministic 6-factor Entry Risk Score & enforce optional min_entry_score
+                dd_now = self.risk_manager.evaluate_drawdown(sym_portfolio)
+                ltf_atr_val = float(compute_atr(ltf_df, 14).iloc[-1])
+                risk_dist = abs(sig.entry_price - sig.stop_loss)
+                rr_actual = abs(sig.take_profit - sig.entry_price) / max(risk_dist, 1e-9)
+                sl_atr_actual = risk_dist / max(ltf_atr_val, 1e-9)
+                htf_bias_val = str(sig.metadata.get("htf_bias", "NEUTRAL"))
+                assessment = score_entry_setup(
+                    side="BUY" if sig.action == SignalAction.BUY else "SELL",
+                    htf_bias=htf_bias_val,
+                    ema_bias=htf_bias_val,
+                    bos_bias=htf_bias_val,
+                    has_zone=bool(sig.zone_id),
+                    zone_used_count=int(self.used_zone_counts.get(sig.zone_id or "", 0)),
+                    rr_ratio=rr_actual,
+                    spread_points=spec.spread_points,
+                    max_spread_points=rule.max_spread_points,
+                    session_ok=True,
+                    session_reason="Active",
+                    news_blocked=False,
+                    news_reason="",
+                    market_closed_weekend=False,
+                    daily_dd_used_pct=dd_now.daily_dd_pct,
+                    sl_atr_mult=sl_atr_actual,
+                )
+                if assessment.score < self.min_entry_score:
+                    self._record_radar(
+                        canonical,
+                        "SKIP",
+                        f"SCORE {assessment.score} < MIN {self.min_entry_score} ({assessment.grade_label})",
+                    )
+                    continue
+
                 exec_res = self.executor.open_market_order(
                     broker_symbol=rule.broker_symbol,
                     side=sig.action.value,
@@ -830,11 +883,23 @@ class LiveBotWorker:
                     comment=f"TFX_{canonical}",
                 )
                 if exec_res.ok:
+                    if exec_res.position_id is not None:
+                        self._position_signal_meta[int(exec_res.position_id)] = {
+                            "risk_score": assessment.score,
+                            "risk_grade": assessment.grade,
+                            "risk_grade_label": assessment.grade_label,
+                            "signal_reason": sig.reason,
+                            "rr_target": round(rr_actual, 2),
+                        }
                     if sig.zone_id:
                         self.used_zone_counts[sig.zone_id] = (
                             self.used_zone_counts.get(sig.zone_id, 0) + 1
                         )
-                    self._record_radar(canonical, sig.action.value, f"FILLED {decision.lot_size} lot")
+                    self._record_radar(
+                        canonical,
+                        sig.action.value,
+                        f"FILLED {decision.lot_size} lot [{assessment.grade_label} {assessment.score}]",
+                    )
                     self._emit_alert(
                         severity=AlertSeverity.INFO,
                         category="TRADE_OPENED",

@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
 
+from tradefx_bot.risk.entry_scorer import estimate_plan_sizing, score_entry_setup
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
 from tradefx_bot.strategies.smc_strategy import SMCStrategy
 from tradefx_bot.strategies.snd_strategy import SnDStrategy
 from tradefx_bot.strategies.snr_multi_tf import SnRMultiTFStrategy
-from tradefx_bot.strategies.utils import infer_bar_dur_ns, series_to_utc_ns
+from tradefx_bot.strategies.utils import compute_atr, infer_bar_dur_ns, series_to_utc_ns
 
 
 def _select_nearest_zones(
@@ -114,6 +116,14 @@ def build_market_analysis_snapshot(
     news_reason: str,
     market_closed_weekend: bool = False,
     used_zone_counts: dict[str, int] | None = None,
+    account_balance: float = 0.0,
+    account_currency: str = "USD",
+    risk_per_trade_pct: float = 0.5,
+    daily_dd_used_pct: float = 0.0,
+    volume_min: float = 0.01,
+    volume_step: float = 0.01,
+    volume_max: float = 100.0,
+    profit_calc: Callable[[str, str, float, float, float], float] | None = None,
     max_candles: int = 120,
     max_zones_per_side: int = 4,
 ) -> dict[str, Any]:
@@ -297,6 +307,125 @@ def build_market_analysis_snapshot(
         nearest_bear=nearest_bear,
     )
 
+    # 5. Build deterministic Entry Plan & 6-Factor Risk Score (LOW / MEDIUM / HIGH RISK)
+    ltf_atr_series = compute_atr(ltf_df, 14)
+    ltf_atr = (
+        float(ltf_atr_series.iloc[-1])
+        if len(ltf_atr_series) > 0 and pd.notna(ltf_atr_series.iloc[-1])
+        else max(point * 100.0, current_mid * 0.002)
+    )
+    spread_price = max(0.0, current_ask - current_bid)
+    sl_buf_mult = float(getattr(strategy.params, "sl_buffer_atr_mult", 1.0))
+    min_sl_mult = float(getattr(strategy.params, "min_sl_atr_mult", 1.0))
+    target_rr = float(getattr(strategy.params, "min_rr_ratio", 2.0))
+
+    plan_side: Literal["BUY", "SELL"] | None = None
+    plan_zone: dict[str, Any] | None = None
+    plan_status: Literal["TRIGGERED_NOW", "PLANNED_PULLBACK", "NO_ZONE"] = "NO_ZONE"
+    plan_entry = 0.0
+    plan_sl = 0.0
+    plan_tp = 0.0
+
+    if sig.action in (SignalAction.BUY, SignalAction.SELL) and sig.entry_price and sig.stop_loss and sig.take_profit:
+        plan_side = "BUY" if sig.action == SignalAction.BUY else "SELL"
+        plan_status = "TRIGGERED_NOW"
+        plan_entry = float(sig.entry_price)
+        plan_sl = float(sig.stop_loss)
+        plan_tp = float(sig.take_profit)
+        plan_zone = next((z for z in selected_zones if z["id"] == sig.zone_id), nearest_bull if plan_side == "BUY" else nearest_bear)
+    else:
+        if htf_bias == "BULL" and nearest_bull:
+            plan_side, plan_zone = "BUY", nearest_bull
+        elif htf_bias == "BEAR" and nearest_bear:
+            plan_side, plan_zone = "SELL", nearest_bear
+        elif nearest_bull and nearest_bear:
+            if nearest_bull["distance_pts"] <= nearest_bear["distance_pts"]:
+                plan_side, plan_zone = "BUY", nearest_bull
+            else:
+                plan_side, plan_zone = "SELL", nearest_bear
+        elif nearest_bull:
+            plan_side, plan_zone = "BUY", nearest_bull
+        elif nearest_bear:
+            plan_side, plan_zone = "SELL", nearest_bear
+
+        if plan_side and plan_zone:
+            plan_status = "PLANNED_PULLBACK"
+            sl_buf = ltf_atr * sl_buf_mult
+            min_sl_dist = ltf_atr * min_sl_mult
+            if plan_side == "BUY":
+                in_zone = plan_zone["low"] <= current_mid <= plan_zone["high"]
+                plan_entry = current_ask if in_zone else float(plan_zone["high"])
+                plan_sl = min(float(plan_zone["low"]) - sl_buf, plan_entry - min_sl_dist)
+                risk_dist = max(plan_entry - plan_sl, point * 10.0)
+                plan_tp = plan_entry + risk_dist * target_rr
+            else:
+                in_zone = plan_zone["low"] <= current_mid <= plan_zone["high"]
+                plan_entry = current_bid if in_zone else float(plan_zone["low"])
+                plan_sl = max(
+                    float(plan_zone["high"]) + sl_buf + spread_price,
+                    plan_entry + min_sl_dist + spread_price,
+                )
+                risk_dist = max(plan_sl - plan_entry, point * 10.0)
+                plan_tp = plan_entry - risk_dist * target_rr
+
+    entry_plan: dict[str, Any] | None = None
+    if plan_side and plan_entry > 0 and plan_sl > 0 and plan_tp > 0:
+        risk_dist = abs(plan_entry - plan_sl)
+        reward_dist = abs(plan_tp - plan_entry)
+        rr_actual = round(reward_dist / max(risk_dist, 1e-9), 2)
+        sl_atr_actual = round(risk_dist / max(ltf_atr, 1e-9), 2)
+        sizing = estimate_plan_sizing(
+            side=plan_side,
+            broker_symbol=broker_symbol,
+            entry_price=plan_entry,
+            stop_loss=plan_sl,
+            take_profit=plan_tp,
+            account_balance=account_balance,
+            risk_per_trade_pct=risk_per_trade_pct,
+            volume_min=volume_min,
+            volume_step=volume_step,
+            volume_max=volume_max,
+            profit_calc=profit_calc,
+        )
+        assessment = score_entry_setup(
+            side=plan_side,
+            htf_bias=htf_bias,
+            ema_bias=ema_bias,
+            bos_bias=bos_bias,
+            has_zone=plan_zone is not None,
+            zone_used_count=int(plan_zone["used_count"]) if plan_zone else 0,
+            rr_ratio=rr_actual,
+            spread_points=spread_points,
+            max_spread_points=max_spread_points,
+            session_ok=session_ok,
+            session_reason=session_reason,
+            news_blocked=news_blocked,
+            news_reason=news_reason,
+            market_closed_weekend=market_closed_weekend,
+            daily_dd_used_pct=daily_dd_used_pct,
+            sl_atr_mult=sl_atr_actual,
+            lot_exceeds_risk_budget=bool(sizing["lot_exceeds_risk_budget"]),
+        )
+        entry_plan = {
+            "status": plan_status,
+            "side": plan_side,
+            "scenario_label": (
+                f"{plan_side} SIGNAL AKTIF"
+                if plan_status == "TRIGGERED_NOW"
+                else f"RENCANA {plan_side} PULLBACK"
+            ),
+            "zone_label": plan_zone["label"] if plan_zone else "-",
+            "distance_pts": int(plan_zone["distance_pts"]) if plan_zone else 0,
+            "entry_price": round(plan_entry, digits),
+            "stop_loss": round(plan_sl, digits),
+            "take_profit": round(plan_tp, digits),
+            "rr_ratio": rr_actual,
+            "sl_atr_mult": sl_atr_actual,
+            "currency": account_currency,
+            **sizing,
+            **assessment.to_dict(),
+        }
+
     return {
         "account_id": account_id,
         "owner_id": owner_id,
@@ -336,6 +465,7 @@ def build_market_analysis_snapshot(
             "nearest_bear_zone": nearest_bear,
             "active_zones_total": len(raw_zones),
             "displayed_zones_count": len(selected_zones),
+            "entry_plan": entry_plan,
         },
         "updated_at": datetime.now(UTC).isoformat(),
     }
