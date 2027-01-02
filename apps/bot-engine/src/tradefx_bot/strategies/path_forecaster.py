@@ -8,6 +8,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from tradefx_bot.core.config import timeframe_to_minutes
 from tradefx_bot.strategies.utils import compute_atr, infer_bar_dur_ns, series_to_utc_ns
 
 _PARQUET_CACHE: dict[str, tuple[float, np.ndarray]] = {}
@@ -173,7 +174,7 @@ def build_structural_path_forecast(
 ) -> dict[str, Any]:
     """Builds transparent probabilistic price-time waypoints + target zone for Chart Forecast Layer."""
     times_ns = series_to_utc_ns(display_df["time"])
-    default_min = 60 if timeframe.upper() == "H1" else (240 if timeframe.upper() == "H4" else 15)
+    default_min = timeframe_to_minutes(timeframe, default=15)
     bar_sec = max(60, int(infer_bar_dur_ns(times_ns, default_minutes=default_min) // 1_000_000_000))
     last_bar_sec = int(times_ns[-1] // 1_000_000_000)
 
