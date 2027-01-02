@@ -1,4 +1,5 @@
 export type ThemeId = 'pixel' | 'dark' | 'fintech'
+export type TimeframeCode = 'M1' | 'M3' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1'
 export type ConnectionStatus = 'ONLINE' | 'DEGRADED' | 'OFFLINE' | 'NEVER_CONNECTED'
 export type BotState =
   | 'BOOTING'
@@ -361,7 +362,7 @@ export interface MarketAnalysisSnapshot {
   owner_id: string
   canonical_symbol: string
   broker_symbol: string
-  timeframe: 'M15' | 'M30' | 'H1' | 'H4'
+  timeframe: TimeframeCode
   strategy_code: string
   price_digits: number
   point_size: number

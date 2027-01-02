@@ -83,9 +83,28 @@ class RiskConfig(BaseModel):
         return self
 
 
+TimeframeCode = Literal["M1", "M3", "M5", "M15", "M30", "H1", "H4", "D1"]
+
+ALL_TIMEFRAMES: tuple[TimeframeCode, ...] = ("M1", "M3", "M5", "M15", "M30", "H1", "H4", "D1")
+TIMEFRAME_MINUTES: dict[str, int] = {
+    "M1": 1,
+    "M3": 3,
+    "M5": 5,
+    "M15": 15,
+    "M30": 30,
+    "H1": 60,
+    "H4": 240,
+    "D1": 1440,
+}
+
+
+def timeframe_to_minutes(tf: str, default: int = 15) -> int:
+    return TIMEFRAME_MINUTES.get(tf.upper(), default)
+
+
 class SnRStrategyParams(BaseModel):
-    htf_timeframe: Literal["H1", "H4"] = "H1"
-    ltf_timeframe: Literal["M15", "M30"] = "M15"
+    htf_timeframe: TimeframeCode = "H1"
+    ltf_timeframe: TimeframeCode = "M15"
     fractal_period: int = Field(default=3, ge=2, le=10)
     min_zone_touches: int = Field(default=2, ge=1, le=6)
     zone_padding_atr_mult: float = Field(default=0.25, gt=0.05, le=2.0)
@@ -97,10 +116,16 @@ class SnRStrategyParams(BaseModel):
     cooldown_bars_after_sl: int = Field(default=4, ge=0, le=50)
     min_rr_ratio: float = Field(default=2.0, ge=1.0, le=10.0)
 
+    @model_validator(mode="after")
+    def validate_tf_order(self) -> SnRStrategyParams:
+        if timeframe_to_minutes(self.htf_timeframe) < timeframe_to_minutes(self.ltf_timeframe):
+            raise ValueError("htf_timeframe must be >= ltf_timeframe")
+        return self
+
 
 class SnDStrategyParams(BaseModel):
-    htf_timeframe: Literal["H1", "H4"] = "H1"
-    ltf_timeframe: Literal["M15", "M30"] = "M15"
+    htf_timeframe: TimeframeCode = "H1"
+    ltf_timeframe: TimeframeCode = "M15"
     base_body_max_atr_mult: float = Field(default=0.70, gt=0.1, le=2.0)
     impulse_body_atr_mult: float = Field(default=1.20, gt=0.3, le=5.0)
     max_zone_age_htf_bars: int = Field(default=80, ge=10, le=300)
@@ -114,10 +139,16 @@ class SnDStrategyParams(BaseModel):
     cooldown_bars_after_sl: int = Field(default=4, ge=0, le=50)
     min_rr_ratio: float = Field(default=2.0, ge=1.0, le=10.0)
 
+    @model_validator(mode="after")
+    def validate_tf_order(self) -> SnDStrategyParams:
+        if timeframe_to_minutes(self.htf_timeframe) < timeframe_to_minutes(self.ltf_timeframe):
+            raise ValueError("htf_timeframe must be >= ltf_timeframe")
+        return self
+
 
 class SMCStrategyParams(BaseModel):
-    htf_timeframe: Literal["H1", "H4"] = "H1"
-    ltf_timeframe: Literal["M15", "M30"] = "M15"
+    htf_timeframe: TimeframeCode = "H1"
+    ltf_timeframe: TimeframeCode = "M15"
     fractal_period: int = Field(default=3, ge=2, le=10)
     fvg_min_gap_atr_mult: float = Field(default=0.25, gt=0.05, le=2.0)
     max_fvg_age_htf_bars: int = Field(default=60, ge=10, le=300)
@@ -132,6 +163,12 @@ class SMCStrategyParams(BaseModel):
     max_trades_per_zone: int = Field(default=1, ge=1, le=5)
     cooldown_bars_after_sl: int = Field(default=4, ge=0, le=50)
     min_rr_ratio: float = Field(default=2.0, ge=1.0, le=10.0)
+
+    @model_validator(mode="after")
+    def validate_tf_order(self) -> SMCStrategyParams:
+        if timeframe_to_minutes(self.htf_timeframe) < timeframe_to_minutes(self.ltf_timeframe):
+            raise ValueError("htf_timeframe must be >= ltf_timeframe")
+        return self
 
 
 class CharityBucket(BaseModel):

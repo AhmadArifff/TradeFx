@@ -10,6 +10,7 @@ from typing import Any, Literal
 import numpy as np
 import pandas as pd
 
+from tradefx_bot.core.config import timeframe_to_minutes
 from tradefx_bot.risk.entry_scorer import estimate_plan_sizing, score_entry_setup
 from tradefx_bot.strategies.base import BaseStrategy, SignalAction
 from tradefx_bot.strategies.path_forecaster import build_structural_path_forecast
@@ -167,6 +168,37 @@ def build_market_analysis_snapshot(
             continue
         seen_ema.add(t_sec)
         ema_series_json.append({"time": t_sec, "value": round(float(val), digits)})
+
+    # Zero-Bar-Lag Live Boundary Guard (matches TradingView exact forming bar on live markets)
+    if not market_closed_weekend and candles_json and current_bid > 0:
+        tf_sec = timeframe_to_minutes(timeframe, default=15) * 60
+        now_sec = int(datetime.now(UTC).timestamp())
+        now_bucket = (now_sec // tf_sec) * tf_sec
+        live_px = round(float(current_bid), digits)
+        last_bar = candles_json[-1]
+        if last_bar["time"] == now_bucket:
+            last_bar["close"] = live_px
+            last_bar["high"] = max(last_bar["high"], live_px)
+            last_bar["low"] = min(last_bar["low"], live_px)
+        elif now_bucket > last_bar["time"] and (now_bucket - last_bar["time"]) <= tf_sec * 3:
+            open_px = last_bar["close"]
+            candles_json.append(
+                {
+                    "time": now_bucket,
+                    "open": open_px,
+                    "high": max(open_px, live_px),
+                    "low": min(open_px, live_px),
+                    "close": live_px,
+                }
+            )
+            if len(candles_json) > max_candles:
+                candles_json = candles_json[-max_candles:]
+            if ema_series_json:
+                alpha = 2.0 / (ema_period + 1.0)
+                next_ema = alpha * live_px + (1.0 - alpha) * float(ema_series_json[-1]["value"])
+                ema_series_json.append({"time": now_bucket, "value": round(next_ema, digits)})
+                if len(ema_series_json) > max_candles:
+                    ema_series_json = ema_series_json[-max_candles:]
 
     # 3. Anti-repaint HTF closed window & zones from active strategy
     ltf_times_ns = series_to_utc_ns(ltf_df["time"])

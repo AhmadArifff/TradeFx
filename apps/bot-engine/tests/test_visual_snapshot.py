@@ -79,3 +79,19 @@ def test_visual_snapshot_works_for_all_three_strategies() -> None:
             assert 0 <= plan["score"] <= 100
             assert plan["grade"] in ("LOW_RISK", "MEDIUM_RISK", "HIGH_RISK")
             assert len(plan["factors"]) == 6
+
+
+def test_all_eight_timeframes_and_htf_ltf_validation() -> None:
+    import pytest
+    from pydantic import ValidationError
+
+    # Valid scalping & swing combinations across M1..D1
+    p_scalp = SMCStrategyParams(htf_timeframe="M15", ltf_timeframe="M1")
+    assert p_scalp.htf_timeframe == "M15" and p_scalp.ltf_timeframe == "M1"
+
+    p_swing = SMCStrategyParams(htf_timeframe="D1", ltf_timeframe="H4")
+    assert p_swing.htf_timeframe == "D1" and p_swing.ltf_timeframe == "H4"
+
+    # Invalid HTF < LTF must be rejected by Pydantic
+    with pytest.raises(ValidationError):
+        SMCStrategyParams(htf_timeframe="M5", ltf_timeframe="H1")

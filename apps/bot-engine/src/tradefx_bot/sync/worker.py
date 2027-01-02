@@ -12,6 +12,7 @@ import httpx
 from pydantic import ValidationError
 
 from tradefx_bot.core.config import (
+    ALL_TIMEFRAMES,
     BotSettings,
     RiskConfig,
     SnRStrategyParams,
@@ -106,6 +107,7 @@ class LiveBotWorker:
         self._last_heartbeat_ts = 0.0
         self._last_snapshot_ts = 0.0
         self._last_chart_sync_ts = 0.0
+        self._last_full_chart_sync_ts = 0.0
         self.executor = MT5OrderExecutor(connector, magic_number=self.magic_number)
 
     def _emit_alert(
@@ -720,16 +722,22 @@ class LiveBotWorker:
                         )
 
     def sync_market_analysis_snapshots(self, *, force: bool = False) -> int:
-        """Upserts OHLCV (incl. live forming bar) + strict closed-candle strategy zones every 15s."""
+        """Tiered 8-TF chart sync: fast TFs (M1/M3/M5 + active LTF/HTF) every 5s, all 8 TFs every 25s."""
         now_mono = time.monotonic()
-        if not force and (now_mono - self._last_chart_sync_ts) < 15.0:
+        need_full = force or (now_mono - self._last_full_chart_sync_ts) >= 25.0
+        if not need_full and (now_mono - self._last_chart_sync_ts) < 5.0:
             return 0
         if not self.account_id or not self.owner_id:
             return 0
 
         utc_now = datetime.now(UTC)
-        ltf_tf = str(getattr(self.strategy.params, "ltf_timeframe", "M15"))
-        htf_tf = str(getattr(self.strategy.params, "htf_timeframe", "H1"))
+        ltf_tf = str(getattr(self.strategy.params, "ltf_timeframe", "M15")).upper()
+        htf_tf = str(getattr(self.strategy.params, "htf_timeframe", "H1")).upper()
+        target_tfs: list[str] = (
+            list(ALL_TIMEFRAMES)
+            if need_full
+            else list(dict.fromkeys(["M1", "M3", "M5", ltf_tf, htf_tf]))
+        )
         portfolio, _, _ = self._build_portfolio()
         dd = self.risk_manager.evaluate_drawdown(portfolio)
         snapshots: list[dict[str, Any]] = []
@@ -737,20 +745,20 @@ class LiveBotWorker:
         for canonical, rule in self.symbol_rules.items():
             try:
                 spec = self.connector.inspect_symbol(canonical, rule.broker_symbol)
-                ltf_live_df = self.connector.fetch_ohlcv_utc(
-                    rule.broker_symbol,
-                    ltf_tf,
-                    bars=161,
-                    server_offset_seconds=self.server_offset_seconds,
-                    include_forming_bar=True,
-                )
-                htf_live_df = self.connector.fetch_ohlcv_utc(
-                    rule.broker_symbol,
-                    htf_tf,
-                    bars=181,
-                    server_offset_seconds=self.server_offset_seconds,
-                    include_forming_bar=True,
-                )
+                tf_frames: dict[str, Any] = {}
+                required_fetch = list(dict.fromkeys([ltf_tf, htf_tf, *target_tfs]))
+                for tf_code in required_fetch:
+                    bars_n = 181 if tf_code == htf_tf else 161
+                    tf_frames[tf_code] = self.connector.fetch_ohlcv_utc(
+                        rule.broker_symbol,
+                        tf_code,
+                        bars=bars_n,
+                        server_offset_seconds=self.server_offset_seconds,
+                        include_forming_bar=True,
+                    )
+
+                ltf_live_df = tf_frames[ltf_tf]
+                htf_live_df = tf_frames[htf_tf]
                 # Keep strategy zones & signal evaluation 100% anti-repaint (exclude forming bar)
                 ltf_closed_df = ltf_live_df.iloc[:-1].reset_index(drop=True)
                 htf_closed_df = htf_live_df.iloc[:-1].reset_index(drop=True)
@@ -758,7 +766,8 @@ class LiveBotWorker:
                 news_dec = self.news_filter.evaluate(utc_now, canonical)
                 is_weekend_closed = (not rule.allow_weekend) and (utc_now.weekday() >= 5)
 
-                for tf_code, disp_df in [(ltf_tf, ltf_live_df), (htf_tf, htf_live_df)]:
+                for tf_code in target_tfs:
+                    disp_df = tf_frames[tf_code]
                     snap = build_market_analysis_snapshot(
                         account_id=self.account_id,
                         owner_id=self.owner_id,
@@ -796,8 +805,14 @@ class LiveBotWorker:
                 logger.warning("Chart snapshot skipped for %s: %s", canonical, exc)
 
         if snapshots:
-            self.bridge.upsert_market_analysis_snapshots(snapshots)
-            self._last_chart_sync_ts = now_mono
+            try:
+                self.bridge.upsert_market_analysis_snapshots(snapshots)
+                self._last_chart_sync_ts = now_mono
+                if need_full:
+                    self._last_full_chart_sync_ts = now_mono
+            except httpx.HTTPError as exc:
+                logger.warning("Transient Supabase error during chart sync (will retry): %s", exc)
+                return 0
         return len(snapshots)
 
     def evaluate_signals_once(self) -> None:
@@ -962,14 +977,17 @@ class LiveBotWorker:
                 persist_db=False,
             )
             while True:
-                self.news_filter.refresh_if_stale()
-                self.process_commands()
-                self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
-                if self.reconcile_closed_trades(lookback_days=2) > 0:
-                    self.push_heartbeat(force=True)
-                self.evaluate_signals_once()
-                self.sync_market_analysis_snapshots(force=False)
-                self.push_heartbeat()
+                try:
+                    self.news_filter.refresh_if_stale()
+                    self.process_commands()
+                    self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
+                    if self.reconcile_closed_trades(lookback_days=2) > 0:
+                        self.push_heartbeat(force=True)
+                    self.evaluate_signals_once()
+                    self.sync_market_analysis_snapshots(force=False)
+                    self.push_heartbeat()
+                except httpx.HTTPError as exc:
+                    logger.warning("Transient Supabase network error in main loop (retrying): %s", exc)
                 if once:
                     break
                 time.sleep(poll_seconds)
