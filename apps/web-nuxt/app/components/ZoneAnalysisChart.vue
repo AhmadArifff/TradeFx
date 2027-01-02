@@ -24,6 +24,12 @@ import type {
   PathForecast,
   TradeRecord,
 } from '~/types/database'
+import {
+  RrPositionBoxPrimitive,
+  canvasXToTime,
+  type RrDragHandle,
+} from '~/utils/rrBoxPrimitive'
+import type { RrPositionBox, RrPositionOutcome } from '~/utils/rrPositionEval'
 
 const props = defineProps<{
   seriesKey: string
@@ -35,6 +41,9 @@ const props = defineProps<{
   openTrades: TradeRecord[]
   entryPlan: EntryPlanAnalysis | null
   forecast: PathForecast | null
+  rrBox: RrPositionBox | null
+  rrOutcome: RrPositionOutcome | null
+  barSeconds: number
   priceDigits: number
   pointSize: number
   showZones: boolean
@@ -42,12 +51,18 @@ const props = defineProps<{
   showOrders: boolean
   showEntryPlan: boolean
   showForecast: boolean
+  showRrBox: boolean
   highlightedZoneId: string | null
   displayTimezone: string
 }>()
 
+const emit = defineEmits<{
+  'update:rrBox': [box: RrPositionBox]
+}>()
+
 const { theme } = useTheme()
 const chartContainer = ref<HTMLElement | null>(null)
+const dragCursor = ref<string>('default')
 
 let chart: IChartApi | null = null
 let candleSeries: ISeriesApi<'Candlestick'> | null = null
@@ -57,6 +72,11 @@ let forecastAltLine: ISeriesApi<'Line'> | null = null
 let activePriceLines: IPriceLine[] = []
 let resizeObserver: ResizeObserver | null = null
 let lastFittedKey = ''
+let activeDragHandle: RrDragHandle = null
+let hoveredDragHandle: RrDragHandle = null
+let dragStartBox: RrPositionBox | null = null
+let dragStartPrice = 0
+let dragStartTime = 0
 
 interface ZoneDrawItem {
   id: string
@@ -188,6 +208,7 @@ class ZoneBoxesPrimitive implements ISeriesPrimitive<Time> {
 }
 
 const zonePrimitive = new ZoneBoxesPrimitive()
+const rrBoxPrimitive = new RrPositionBoxPrimitive()
 
 function hexToRgba(color: string, alpha: number): string {
   const c = color.trim()
@@ -264,6 +285,7 @@ function applyThemeAndSeries() {
       borderColor: pal.border,
       timeVisible: true,
       secondsVisible: false,
+      rightOffset: 18,
       tickMarkFormatter: (t: Time) => {
         if (typeof t === 'number') {
           try {
@@ -396,6 +418,18 @@ function applyThemeAndSeries() {
   }
   zonePrimitive.setData(zoneItems, { bull: pal.bull, bear: pal.bear, accent: pal.accent })
 
+  // Render Interactive TradingView RR Position Box (Green TP / Red SL / Blue Arrow / Handles)
+  rrBoxPrimitive.setState({
+    box: props.showRrBox ? props.rrBox : null,
+    outcome: props.showRrBox ? props.rrOutcome : null,
+    candles: props.candles,
+    barSeconds: props.barSeconds,
+    digits: props.priceDigits,
+    activeHandle: activeDragHandle,
+    hoveredHandle: hoveredDragHandle,
+    displayTimezone: props.displayTimezone,
+  })
+
   // Clear and re-draw active Open Position lines (Entry, SL, TP)
   for (const pl of activePriceLines) {
     candleSeries.removePriceLine(pl)
@@ -492,6 +526,7 @@ onMounted(() => {
   })
   candleSeries = chart.addSeries(CandlestickSeries, {})
   candleSeries.attachPrimitive(zonePrimitive)
+  candleSeries.attachPrimitive(rrBoxPrimitive)
   emaLine = chart.addSeries(LineSeries, {})
   forecastPrimaryLine = chart.addSeries(LineSeries, {})
   forecastAltLine = chart.addSeries(LineSeries, {})
@@ -516,11 +551,14 @@ watch(
     props.openTrades,
     props.entryPlan,
     props.forecast,
+    props.rrBox,
+    props.rrOutcome,
     props.showZones,
     props.showEma,
     props.showOrders,
     props.showEntryPlan,
     props.showForecast,
+    props.showRrBox,
     props.highlightedZoneId,
     props.priceDigits,
     theme.value,
@@ -530,6 +568,106 @@ watch(
   },
   { deep: true },
 )
+
+function cursorForHandle(h: RrDragHandle): string {
+  if (h === 'END_TIME' || h === 'START_TIME') return 'ew-resize'
+  if (h === 'TP' || h === 'SL') return 'ns-resize'
+  if (h === 'ENTRY') return 'move'
+  return 'default'
+}
+
+function getLocalCoords(ev: PointerEvent): { x: number; y: number } | null {
+  const el = chartContainer.value
+  if (!el) return null
+  const rect = el.getBoundingClientRect()
+  return { x: ev.clientX - rect.left, y: ev.clientY - rect.top }
+}
+
+function onPointerDown(ev: PointerEvent) {
+  if (!props.showRrBox || !props.rrBox || !chart || !candleSeries) return
+  const pt = getLocalCoords(ev)
+  if (!pt) return
+  const hit = rrBoxPrimitive.hitTestHandle(pt.x, pt.y)
+  if (!hit) return
+
+  activeDragHandle = hit
+  dragStartBox = { ...props.rrBox }
+  const px = candleSeries.coordinateToPrice(pt.y)
+  dragStartPrice = px !== null ? Number(px) : props.rrBox.entryPrice
+  dragStartTime =
+    canvasXToTime(chart, pt.x, props.candles, props.barSeconds) ?? props.rrBox.startTime
+
+  chart.applyOptions({ handleScroll: false, handleScale: false })
+  ;(ev.currentTarget as HTMLElement | null)?.setPointerCapture?.(ev.pointerId)
+  dragCursor.value = cursorForHandle(hit)
+  rrBoxPrimitive.setState({ activeHandle: hit })
+  ev.preventDefault()
+}
+
+function onPointerMove(ev: PointerEvent) {
+  if (!props.showRrBox || !props.rrBox || !chart || !candleSeries) return
+  const pt = getLocalCoords(ev)
+  if (!pt) return
+
+  if (!activeDragHandle || !dragStartBox) {
+    const hover = rrBoxPrimitive.hitTestHandle(pt.x, pt.y)
+    if (hover !== hoveredDragHandle) {
+      hoveredDragHandle = hover
+      dragCursor.value = cursorForHandle(hover)
+      rrBoxPrimitive.setState({ hoveredHandle: hover })
+    }
+    return
+  }
+
+  const next: RrPositionBox = { ...dragStartBox, source: 'MANUAL' }
+  const minStep = Math.max(props.pointSize * 5, 1e-4)
+  const safeBar = Math.max(60, props.barSeconds || 900)
+  const curPrice = candleSeries.coordinateToPrice(pt.y)
+  const curTime = canvasXToTime(chart, pt.x, props.candles, safeBar)
+
+  if (activeDragHandle === 'TP' && curPrice !== null) {
+    const p = Number(curPrice)
+    next.takeProfit =
+      next.side === 'BUY'
+        ? Number(Math.max(next.entryPrice + minStep, p).toFixed(props.priceDigits))
+        : Number(Math.min(next.entryPrice - minStep, p).toFixed(props.priceDigits))
+  } else if (activeDragHandle === 'SL' && curPrice !== null) {
+    const p = Number(curPrice)
+    next.stopLoss =
+      next.side === 'BUY'
+        ? Number(Math.min(next.entryPrice - minStep, p).toFixed(props.priceDigits))
+        : Number(Math.max(next.entryPrice + minStep, p).toFixed(props.priceDigits))
+  } else if (activeDragHandle === 'ENTRY' && curPrice !== null) {
+    const dp = Number(curPrice) - dragStartPrice
+    next.entryPrice = Number((dragStartBox.entryPrice + dp).toFixed(props.priceDigits))
+    next.stopLoss = Number((dragStartBox.stopLoss + dp).toFixed(props.priceDigits))
+    next.takeProfit = Number((dragStartBox.takeProfit + dp).toFixed(props.priceDigits))
+    if (curTime !== null) {
+      const dt = Math.round((curTime - dragStartTime) / safeBar) * safeBar
+      next.startTime = dragStartBox.startTime + dt
+      next.endTime = dragStartBox.endTime + dt
+    }
+  } else if (activeDragHandle === 'END_TIME' && curTime !== null) {
+    next.endTime = Math.max(next.startTime + safeBar, curTime)
+  } else if (activeDragHandle === 'START_TIME' && curTime !== null) {
+    next.startTime = Math.min(next.endTime - safeBar, curTime)
+  }
+
+  emit('update:rrBox', next)
+}
+
+function onPointerUp(ev: PointerEvent) {
+  if (!activeDragHandle) return
+  activeDragHandle = null
+  dragStartBox = null
+  chart?.applyOptions({
+    handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+    handleScale: { axisPressedMouseMove: true, mouseWheel: true, pinch: true },
+  })
+  ;(ev.currentTarget as HTMLElement | null)?.releasePointerCapture?.(ev.pointerId)
+  dragCursor.value = 'default'
+  rrBoxPrimitive.setState({ activeHandle: null })
+}
 
 onBeforeUnmount(() => {
   resizeObserver?.disconnect()
@@ -546,6 +684,14 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="w-full overflow-hidden rounded-btn border border-subtle bg-surface">
-    <div ref="chartContainer" class="w-full h-[430px]" />
+    <div
+      ref="chartContainer"
+      class="w-full h-[430px] touch-pan-y select-none"
+      :style="{ cursor: dragCursor }"
+      @pointerdown="onPointerDown"
+      @pointermove="onPointerMove"
+      @pointerup="onPointerUp"
+      @pointercancel="onPointerUp"
+    />
   </div>
 </template>

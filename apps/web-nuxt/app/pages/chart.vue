@@ -8,6 +8,7 @@ import {
   Crosshair,
   Layers,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   SlidersHorizontal,
   Sparkles,
@@ -15,6 +16,12 @@ import {
   TrendingUp,
 } from 'lucide-vue-next'
 import type { MarketAnalysisSnapshot, TimeframeCode } from '~/types/database'
+import {
+  buildDefaultRrBox,
+  createManualRrBox,
+  evaluateRrPosition,
+  type RrPositionBox,
+} from '~/utils/rrPositionEval'
 
 const ALL_TIMEFRAMES: Array<{ code: TimeframeCode; label: string }> = [
   { code: 'M1', label: '1m' },
@@ -43,9 +50,23 @@ const showZones = ref(true)
 const showEma = ref(true)
 const showEntryPlan = ref(true)
 const showForecast = ref(true)
+const showRrBox = ref(true)
 const showOrders = ref(true)
 const highlightedZoneId = ref<string | null>(null)
 const syncing = ref(false)
+const rrBox = ref<RrPositionBox | null>(null)
+const isManualRrBox = ref(false)
+
+const TF_SECONDS_MAP: Record<TimeframeCode, number> = {
+  M1: 60,
+  M3: 180,
+  M5: 300,
+  M15: 900,
+  M30: 1800,
+  H1: 3600,
+  H4: 14400,
+  D1: 86400,
+}
 
 const currentSnapshot = computed<MarketAnalysisSnapshot | null>(() => {
   const exact = marketSnapshots.value.find(
@@ -62,6 +83,72 @@ watch(selectedSymbol, () => {
 const summary = computed(() => currentSnapshot.value?.analysis_summary_json || null)
 const entryPlan = computed(() => summary.value?.entry_plan || null)
 const forecast = computed(() => summary.value?.forecast || null)
+
+const currentBarSeconds = computed(
+  () => TF_SECONDS_MAP[currentSnapshot.value?.timeframe || selectedTimeframe.value] || 900,
+)
+
+const rrOutcome = computed(() => {
+  if (!rrBox.value || !currentSnapshot.value) return null
+  return evaluateRrPosition(
+    currentSnapshot.value.candles_json,
+    rrBox.value,
+    Number(currentSnapshot.value.point_size),
+  )
+})
+
+function resetRrBoxToPrediction() {
+  isManualRrBox.value = false
+  if (!currentSnapshot.value) {
+    rrBox.value = null
+    return
+  }
+  rrBox.value = buildDefaultRrBox(
+    currentSnapshot.value.candles_json,
+    entryPlan.value,
+    forecast.value,
+    symbolOpenTrades.value,
+    currentBarSeconds.value,
+    currentSnapshot.value.price_digits,
+  )
+}
+
+function spawnManualRr(side: 'BUY' | 'SELL') {
+  if (!currentSnapshot.value) return
+  showRrBox.value = true
+  isManualRrBox.value = true
+  const targetRr = Number(botConfig.value?.min_rr_ratio || 1.5)
+  rrBox.value = createManualRrBox(
+    side,
+    currentSnapshot.value.candles_json,
+    currentBarSeconds.value,
+    currentSnapshot.value.price_digits,
+    targetRr,
+  )
+}
+
+function handleRrBoxDrag(updated: RrPositionBox) {
+  isManualRrBox.value = true
+  rrBox.value = updated
+}
+
+watch(
+  () => [selectedSymbol.value, selectedTimeframe.value],
+  () => {
+    isManualRrBox.value = false
+    nextTick(() => resetRrBoxToPrediction())
+  },
+)
+
+watch(
+  () => currentSnapshot.value?.updated_at,
+  () => {
+    if (!isManualRrBox.value) {
+      resetRrBoxToPrediction()
+    }
+  },
+  { immediate: true },
+)
 
 function formatCheckpointTime(unixSec: number): string {
   try {
@@ -259,10 +346,46 @@ async function triggerSyncChart() {
               <span>Forecast Path</span>
             </label>
             <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
+              <input v-model="showRrBox" type="checkbox" />
+              <span>RR Box</span>
+            </label>
+            <label class="inline-flex items-center gap-1.5 cursor-pointer select-none">
               <input v-model="showOrders" type="checkbox" />
               <span>Open SL/TP ({{ symbolOpenTrades.length }})</span>
             </label>
           </div>
+        </div>
+
+        <!-- Interactive TradingView RR Position Toolbar -->
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-elevated px-3 py-2 rounded-btn border border-subtle text-xs">
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="text-[11px] text-muted font-semibold mr-1">Draw TP/SL:</span>
+            <button
+              type="button"
+              class="tfx-btn px-2.5 py-1 bg-profit/15 border border-profit/60 text-profit font-bold text-[11px]"
+              @click="spawnManualRr('BUY')"
+            >
+              + Draw Long (BUY)
+            </button>
+            <button
+              type="button"
+              class="tfx-btn px-2.5 py-1 bg-loss/15 border border-loss/60 text-loss font-bold text-[11px]"
+              @click="spawnManualRr('SELL')"
+            >
+              + Draw Short (SELL)
+            </button>
+            <button
+              type="button"
+              class="tfx-btn px-2.5 py-1 bg-surface text-secondary hover:text-primary font-semibold text-[11px] flex items-center gap-1"
+              @click="resetRrBoxToPrediction"
+            >
+              <RotateCcw class="w-3 h-3" />
+              <span>Reset ke Prediksi</span>
+            </button>
+          </div>
+          <span class="text-[10px] text-muted">
+            Tarik titik bulat (Hijau/Kuning/Merah/Kanan) di chart untuk geser TP/SL &amp; cek hit duluan.
+          </span>
         </div>
 
         <!-- TradingView Lightweight Chart -->
@@ -277,15 +400,20 @@ async function triggerSyncChart() {
             :open-trades="symbolOpenTrades"
             :entry-plan="entryPlan"
             :forecast="forecast"
+            :rr-box="rrBox"
+            :rr-outcome="rrOutcome"
+            :bar-seconds="currentBarSeconds"
             :price-digits="currentSnapshot.price_digits"
             :point-size="Number(currentSnapshot.point_size)"
             :show-zones="showZones"
             :show-ema="showEma"
             :show-entry-plan="showEntryPlan"
             :show-forecast="showForecast"
+            :show-rr-box="showRrBox"
             :show-orders="showOrders"
             :highlighted-zone-id="highlightedZoneId"
             :display-timezone="displayTimezone"
+            @update:rr-box="handleRrBoxDrag"
           />
           <template #fallback>
             <div class="h-[430px] rounded-btn bg-elevated flex items-center justify-center text-xs text-muted">
@@ -293,6 +421,44 @@ async function triggerSyncChart() {
             </div>
           </template>
         </ClientOnly>
+
+        <!-- Real-Time First-Hit TP vs SL Status Strip -->
+        <div
+          v-if="showRrBox && rrBox && rrOutcome"
+          class="p-2.5 rounded-btn border text-xs tfx-num flex flex-wrap items-center justify-between gap-2"
+          :class="
+            rrOutcome.status === 'TP_HIT'
+              ? 'border-profit bg-profit/10 text-profit'
+              : rrOutcome.status === 'SL_HIT'
+                ? 'border-loss bg-loss/10 text-loss'
+                : rrOutcome.status === 'RUNNING'
+                  ? 'border-accent bg-elevated text-primary'
+                  : 'border-subtle bg-elevated text-secondary'
+          "
+        >
+          <div class="flex flex-wrap items-center gap-2 font-bold">
+            <span class="px-2 py-0.5 rounded-badge bg-canvas border border-current text-[11px]">
+              <template v-if="rrOutcome.status === 'TP_HIT'">
+                TP HIT DULUAN @ {{ rrOutcome.hitTime ? formatCheckpointTime(rrOutcome.hitTime) : '-' }} WIB (+{{ rrOutcome.rrRatio.toFixed(2) }}R)
+              </template>
+              <template v-else-if="rrOutcome.status === 'SL_HIT'">
+                SL HIT DULUAN @ {{ rrOutcome.hitTime ? formatCheckpointTime(rrOutcome.hitTime) : '-' }} WIB (-1.00R)
+              </template>
+              <template v-else-if="rrOutcome.status === 'RUNNING'">
+                RUNNING ({{ rrOutcome.currentR >= 0 ? '+' : '' }}{{ rrOutcome.currentR.toFixed(2) }}R)
+              </template>
+              <template v-else>
+                MENUNGGU HARGA SENTUH ENTRY
+              </template>
+            </span>
+            <span>{{ rrBox.side }} &middot; RR 1:{{ rrOutcome.rrRatio.toFixed(2) }}</span>
+          </div>
+          <div class="text-[11px] text-secondary">
+            Entry <strong class="text-primary">{{ rrBox.entryPrice }}</strong>
+            &middot; SL <strong class="text-loss">{{ rrBox.stopLoss }}</strong> (-{{ rrOutcome.slPoints }}pt)
+            &middot; TP <strong class="text-profit">{{ rrBox.takeProfit }}</strong> (+{{ rrOutcome.tpPoints }}pt)
+          </div>
+        </div>
 
         <!-- Legend & Update Timestamp -->
         <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
