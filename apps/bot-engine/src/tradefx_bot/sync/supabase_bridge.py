@@ -15,7 +15,7 @@ class SupabaseBridge:
         self,
         supabase_url: str,
         service_role_key: str,
-        timeout_seconds: float = 10.0,
+        timeout_seconds: float = 20.0,
         client: httpx.Client | None = None,
     ) -> None:
         self.base_url = supabase_url.rstrip("/")

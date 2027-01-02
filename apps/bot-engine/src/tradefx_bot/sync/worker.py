@@ -805,10 +805,14 @@ class LiveBotWorker:
                 logger.warning("Chart snapshot skipped for %s: %s", canonical, exc)
 
         if snapshots:
-            self.bridge.upsert_market_analysis_snapshots(snapshots)
-            self._last_chart_sync_ts = now_mono
-            if need_full:
-                self._last_full_chart_sync_ts = now_mono
+            try:
+                self.bridge.upsert_market_analysis_snapshots(snapshots)
+                self._last_chart_sync_ts = now_mono
+                if need_full:
+                    self._last_full_chart_sync_ts = now_mono
+            except httpx.HTTPError as exc:
+                logger.warning("Transient Supabase error during chart sync (will retry): %s", exc)
+                return 0
         return len(snapshots)
 
     def evaluate_signals_once(self) -> None:
@@ -973,14 +977,17 @@ class LiveBotWorker:
                 persist_db=False,
             )
             while True:
-                self.news_filter.refresh_if_stale()
-                self.process_commands()
-                self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
-                if self.reconcile_closed_trades(lookback_days=2) > 0:
-                    self.push_heartbeat(force=True)
-                self.evaluate_signals_once()
-                self.sync_market_analysis_snapshots(force=False)
-                self.push_heartbeat()
+                try:
+                    self.news_filter.refresh_if_stale()
+                    self.process_commands()
+                    self.check_circuit_breaker_and_swap_guard(datetime.now(UTC))
+                    if self.reconcile_closed_trades(lookback_days=2) > 0:
+                        self.push_heartbeat(force=True)
+                    self.evaluate_signals_once()
+                    self.sync_market_analysis_snapshots(force=False)
+                    self.push_heartbeat()
+                except httpx.HTTPError as exc:
+                    logger.warning("Transient Supabase network error in main loop (retrying): %s", exc)
                 if once:
                     break
                 time.sleep(poll_seconds)
